@@ -1416,7 +1416,11 @@ void IpcHle::SealFrame(GpuWorkItem&& request) {
     const bool is_flush = frame.request.is_offscreen_flush;
     const auto pres_num = frame.request.present_seq;
     if (!is_flush) {
-        timeline::Set(pres_num, timeline::PresentStart, platform::NowNs());
+        const uint64_t seal_ns = platform::NowNs();
+        const uint64_t queued_ns = frame.request.queued_ns;
+        timeline::Set(pres_num, timeline::PresentStart, seal_ns);
+        last_pres_tail_ns_.store(queued_ns != 0u && seal_ns > queued_ns ? seal_ns - queued_ns : 0ull,
+                                 std::memory_order_relaxed);
         next_parse_dirty_idx_ = (frame.request.dirty_table_idx + 1u) & 3u;
     }
     parked_since_ns_ = 0;
@@ -1557,7 +1561,7 @@ void IpcHle::FinalizeSealedFrameMetrics(const SealedFrameMetricsCtx& ctx,
         static double s_win_gpu_cpu_sum = 0.0;
         static uint32_t s_win_cnt = 0;
         static double s_win_gap[5]{};
-        static double s_win_gprof[5]{};
+        static double s_win_gprof[6]{};
         static uint64_t s_prev_faults = 0;
         static uint64_t s_prev_fault_ns = 0;
         static uint64_t s_prev_swap_reads = 0;
@@ -1628,6 +1632,7 @@ void IpcHle::FinalizeSealedFrameMetrics(const SealedFrameMetricsCtx& ctx,
         s_win_gprof[2] += cur_ps_ms;
         s_win_gprof[3] += cur_pc_ms;
         s_win_gprof[4] += cur_spg_ms;
+        s_win_gprof[5] += static_cast<double>(last_pres_tail_ns_.load(std::memory_order_relaxed)) / 1e6;
 #ifndef MARIACHII_HOST_BUILD
         if ((pres_num % 15u) == 0u || cached_dm_free_mib_ == 0u) {
             uint64_t dm_free_b = 0;
@@ -1773,7 +1778,7 @@ void IpcHle::FinalizeSealedFrameMetrics(const SealedFrameMetricsCtx& ctx,
         if (is_log_boundary) {
             const double avg_gcpu = (s_win_cnt > 0) ? (s_win_gpu_cpu_sum / s_win_cnt) : 0.0;
             platform::Log(
-                "nx2:vi2: Present #%llu | passes=%u draws=%u macros=%u clears=%u shaders=%zu (parse=%.2f vb=%.2f tex=%.2f rec=%.2f wait=%.2f gpu=%.2f dt=%.2f ms p99=%.1f max=%.1f drop=%u/30 sw=%u | avg30=%.2f | gw=%.2f spw=%.2f acq=%.2f pres=%.2f slot=%.2f | gc=%.2f pw=%.2f ps=%.2f pc=%.2f spg=%.2f)",
+                "nx2:vi2: Present #%llu | passes=%u draws=%u macros=%u clears=%u shaders=%zu (parse=%.2f vb=%.2f tex=%.2f rec=%.2f wait=%.2f gpu=%.2f dt=%.2f ms p99=%.1f max=%.1f drop=%u/30 sw=%u | avg30=%.2f | gw=%.2f spw=%.2f acq=%.2f pres=%.2f slot=%.2f | gc=%.2f pw=%.2f ps=%.2f pc=%.2f spg=%.2f pt=%.2f)",
                 static_cast<unsigned long long>(pres_num), st.passes_built, st.draws_built,
                 st.macro_calls, st.clears, shader_count,
                 st.parse_ms, last_vb_ms_, last_tex_ms_, last_gpu_rec_ms_, last_gpu_wait_ms_,
@@ -1784,7 +1789,8 @@ void IpcHle::FinalizeSealedFrameMetrics(const SealedFrameMetricsCtx& ctx,
                 s_win_cnt > 0 ? s_win_gap[4] / s_win_cnt : 0.0,
                 s_win_cnt > 0 ? s_win_gprof[0] / s_win_cnt : 0.0, s_win_cnt > 0 ? s_win_gprof[1] / s_win_cnt : 0.0,
                 s_win_cnt > 0 ? s_win_gprof[2] / s_win_cnt : 0.0, s_win_cnt > 0 ? s_win_gprof[3] / s_win_cnt : 0.0,
-                s_win_cnt > 0 ? s_win_gprof[4] / s_win_cnt : 0.0);
+                s_win_cnt > 0 ? s_win_gprof[4] / s_win_cnt : 0.0,
+                s_win_cnt > 0 ? s_win_gprof[5] / s_win_cnt : 0.0);
             for (double& g : s_win_gap) g = 0.0;
             for (double& g : s_win_gprof) g = 0.0;
             s_win_gpu_cpu_sum = 0.0;

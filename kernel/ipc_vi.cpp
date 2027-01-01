@@ -114,6 +114,7 @@ void IpcHle::SubmitPresentLocked(uint64_t pres_rt_va, uint32_t swap_interval, ui
     GpuWorkItem item{};
     item.is_present = true;
     item.present_seq = seq;
+    item.queued_ns = t_pq;
     item.guest_cpu_ns = this_guest_cpu_ns;
     timeline::Open(seq);
     timeline::Set(seq, timeline::Request, request_ns);
@@ -777,6 +778,7 @@ uint64_t IpcHle::HandleNx2Vi2Request(uint32_t session_handle, uint32_t slot, Ser
                     GpuWorkItem item{};
                     item.is_present = true;
                     item.present_seq = seq;
+                    item.queued_ns = t_pq;
                     item.guest_cpu_ns = this_guest_cpu_ns;
                     timeline::Open(seq);
                     timeline::Set(seq, timeline::Request, request_ns);

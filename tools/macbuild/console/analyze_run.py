@@ -8,6 +8,7 @@
 Fields (window averages unless marked *last frame*):
   dt    frame interval            gc   guest work between presents
   ps    guest blocked in Present waiting for the snapshot barrier
+  pt    part of ps spent before the seal, parsing submissions queued ahead of the Present
   pc    pacing sleep              pw   present wait      spg  guest syncpoint wait
   gpu*  GPU busy time             parse* vb* tex* rec* wait*  host pipeline stages
   sw    guest swap interval (2 = the title asks for 30 FPS)
@@ -66,7 +67,7 @@ print("share of time by FPS band: " + "  ".join(
     f"{lo}-{hi if hi < 999 else ''}: {100 * sum(r['dt'] for r in rows if lo <= 1000 / r['dt'] < hi) / total:.0f}%"
     for lo, hi in bands))
 print(f"{'field':7}{'p10':>8}{'median':>8}{'p90':>8}{'max':>8}")
-for key in "dt gc ps pc pw spg gpu parse vb tex rec wait avg30 draws passes".split():
+for key in "dt gc ps pt pc pw spg gpu parse vb tex rec wait avg30 draws passes".split():
     vals = [r.get(key, 0.0) for r in rows]
     print(f"{key:7}{pct(vals, .10):8.2f}{statistics.median(vals):8.2f}{pct(vals, .90):8.2f}{max(vals):8.2f}")
 if mem:

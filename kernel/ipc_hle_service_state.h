@@ -675,6 +675,7 @@ struct IpcHleServiceState {
     uint32_t pres_done_dt_tail_ = 0;
     std::atomic<uint64_t> last_pres_enter_ns_{0};
     std::atomic<uint64_t> last_pres_queued_ns_{0};
+    std::atomic<uint64_t> last_pres_tail_ns_{0}; // Present queued -> seal start (parsing still ahead of it)
     std::atomic<uint64_t> last_pres_exit_ns_{0};
     std::atomic<uint64_t> last_guest_cpu_ns_{0};
     std::atomic<uint64_t> last_pres_wait_ns_{0};
