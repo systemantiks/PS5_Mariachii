@@ -21,7 +21,8 @@ enum class OverlayMode : uint32_t {
     Count = 4
 };
 
-enum class OverlayTheme : uint8_t { Jardin, Sol };
+// Cristal is one plain translucent panel with the same counters and no artwork.
+enum class OverlayTheme : uint8_t { Jardin, Sol, Cristal, Count };
 
 enum class OverlayPos : uint32_t {
     TopLeft = 0,

@@ -63,7 +63,7 @@ Mariachii implements its entire 60 FPS parallel PS5-native runtime and hardware 
 | **Hardware Video (Host1x)** | **Self-contained Host1x / NVDEC / VIC** | `video/host1x_{cdma,nvdec,vic}.{h,cpp}` (H.264 / VP9 decoding & VIC compositing) |
 | **CPU JIT** | **Built from scratch** | 9-TU `cpu/a64_jit*` (split scalar FP + 4 AdvSIMD units), `cpu/x64_emitter.*`, `cpu/jit_memory.*` (shared `1024 MiB` lazy-committed RX/RW cache) |
 | **Memory & HLE Kernel / Services** | **Built from scratch (hardware-verified)** | 6-TU `memory/guest_memory*`, 5-TU `kernel/microkernel*`, `kernel/clock_domains.h`, lean `kernel/ipc_hle.h` (`<= 1,100L`) + thin `kernel/ipc_hle.cpp` (`<= 2,500L`) + modular `kernel/ipc_*`, `loader/*` |
-| **Launcher, Overlay & Keyboard UI** | **Built from scratch (SDF Vulkan UI)** | `ui/` (`Jardín`/`Sol` overlay, Jardin Keyboard `swkbd` HLE, controller viewer, GameDB) |
+| **Launcher, Overlay & Keyboard UI** | **Built from scratch (SDF Vulkan UI)** | `ui/` (`Jardín`/`Sol`/`Cristal` overlay, Jardin Keyboard `swkbd` HLE, controller viewer, GameDB) |
 
 ## Actual Directory Structure
 
@@ -87,6 +87,6 @@ PS5_Mariachii/
 ├── state/                    # State archive, checkpoint, process, and RAM snapshot/restore support
 ├── tests/                    # Self-contained open-source ounce-devkit (.nro) conformance tests
 ├── tools/                    # build.sh, pgo_pipeline.py, hot_lab.py, package_release.py, package_homebrew.py, link-title.sh
-├── ui/                       # GPU-accelerated 2D SDF Vulkan frontend, Library Manager, Jardín/Sol overlay, Jardin Keyboard, GameDB
+├── ui/                       # GPU-accelerated 2D SDF Vulkan frontend, Library Manager, Jardín/Sol/Cristal overlay, Jardin Keyboard, GameDB
 └── video/                    # Host1x CDMA, NVDEC (H.264/VP9), and VIC hardware video pipeline
 ```

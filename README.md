@@ -80,7 +80,7 @@ You’ll need a PS5 or PS5 Pro already configured to run homebrew. Check the ter
 - **Mariachii GameDB.** The library reads each game’s internal information and uses its application ID to look up missing titles. Choose from 32 interface languages in **Settings → Interface Language**. Menus follow your choice, including right-to-left navigation in Arabic. Library titles use it when available.
 - **Game language.** Each player can choose from 18 options under **Settings → System/Game Language**. The preference takes effect the next time a supported game starts. Games with their own language settings may override it.
 - **DualSense & On-Screen Keyboard.** Inspect the controller in 3D, test sticks and triggers, and remap buttons under **Settings → Controllers**. Remapping changes gameplay controls while menu navigation stays the same. Titles requesting text entry open the built-in **Jardin Keyboard** (`swkbd` HLE) over the live game backdrop.
-- **Display & Overlay.** Adjust VSync under **Graphics & Display**. Choose between **Jardín** and **Sol** themes and scale from **80% to 130%** in **Settings → Performance Overlay**, showing frame rate, internal resolution, and live shader compilation in Full mode.
+- **Display & Overlay.** Adjust VSync under **Graphics & Display**. Choose between the **Jardín**, **Sol** and **Cristal** themes and scale from **80% to 130%** in **Settings → Performance Overlay**, showing frame rate, internal resolution, and live shader compilation in Full mode.
 
 ### Downloads and offline play
 

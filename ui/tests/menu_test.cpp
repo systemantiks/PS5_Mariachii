@@ -84,6 +84,11 @@ struct StandaloneSlotTest {
         r.BeginBuild();
         return ok;
     }
+    // Everything queued samples the font atlas alone: one instanced draw, and no artwork or mark.
+    static bool FontOnly(const UiRenderer& r) {
+        return std::all_of(r.queued_.begin(), r.queued_.end(),
+                           [](const auto& quad) { return quad.tex_id == UiRenderer::kFontTexId; });
+    }
 };
 } // namespace mariachii::ui
 
@@ -1191,6 +1196,174 @@ void TestPerfOverlay(Surface& surface, ui::UiRenderer& renderer) {
     draw("jardin_compact");
     overlay.SetMode(OverlayMode::Minimal);
     draw("jardin_fps");
+
+    // Cristal keeps every counter on one plain translucent panel that covers no more of the game.
+    cfg.overlay_pos = OverlayPos::TopLeft;
+    cfg.overlay_size_pct = MariachiiConfig::kMinOverlaySize;
+    cfg.overlay_hotkey = 0;
+    auto area = [&](OverlayTheme theme, OverlayMode mode) {
+        cfg.overlay_theme = theme;
+        prime();
+        overlay.SetMode(mode);
+        overlay.Render(VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0, 0);
+        uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        Require(overlay.LastScreenRect(&x0, &y0, &x1, &y1), "the overlay reports its screen area");
+        return (x1 - x0) * (y1 - y0);
+    };
+    for (auto mode : {OverlayMode::Minimal, OverlayMode::Compact, OverlayMode::Full}) {
+        const auto decorated = area(OverlayTheme::Jardin, mode);
+        Require(!StandaloneSlotTest::FontOnly(renderer), "the garden themes draw from the sprite sheet");
+        Require(area(OverlayTheme::Cristal, mode) < decorated, "Cristal covers less of the game in every mode");
+        Require(StandaloneSlotTest::FontOnly(renderer), "Cristal has no logo, artwork or credit mark");
+    }
+    cfg.overlay_theme = OverlayTheme::Cristal;
+    overlay.Configure(&renderer, cfg, "");
+    overlay.Render(VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0, 0);
+    const auto bare = renderer.Mark();
+    for (unsigned i = 0; i < PerfOverlay::kHistoryLen + 1; ++i) overlay.PushFrameSample({});
+    overlay.Render(VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0, 0);
+    Require(renderer.Mark() == bare + 120, "Cristal keeps the 120 individual bars");
+    sample = prime();
+    const auto glass = draw("cristal_ready");
+    Require(glass != garden && glass != sun, "a third distinct theme");
+    sample.shaders_compiling = 7;
+    sample.shaders_compiled_frame = 5;
+    sample.shader_compile_ms = 23.4f;
+    overlay.PushFrameSample(sample);
+    Require(draw("cristal_working") != glass, "shader activity is visible in Cristal");
+    overlay.SetMode(OverlayMode::Compact);
+    draw("cristal_compact");
+    overlay.SetMode(OverlayMode::Minimal);
+    draw("cristal_fps");
+
+    // Over a white frame the game stays visible through the panel, more so at a lower opacity.
+    const auto size = surface.vk.swapchain_extent;
+    gpu::DeviceBumpBuffer white;
+    Require(white.Init(&surface.vk, size.width * size.height * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT) &&
+                white.IsCoherent(), "white frame staging");
+    std::memset(white.MappedBase(), 255, size.width * size.height * 4);
+    auto through = [&](unsigned opacity) {
+        cfg.overlay_opacity_pct = opacity;
+        prime();
+        surface.Submit(renderer, white.Handle(), [&](VkCommandBuffer cb, VkImageView view, uint32_t w, uint32_t h,
+                                                     uint32_t slot) { overlay.Render(cb, view, w, h, slot); });
+        uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        Require(overlay.LastScreenRect(&x0, &y0, &x1, &y1), "the composited overlay reports its screen area");
+        // The bottom padding of the panel, which holds no text. The area is published with a 16-unit margin.
+        const float unit = size.width / 1920.f;
+        const auto x = static_cast<uint32_t>((x0 + x1) * .5f * unit), y = static_cast<uint32_t>((y1 - 20) * unit);
+        return int(surface.readback.MappedBase()[4 * (y * size.width + x) + 1]);
+    };
+    const int standard = through(82), faint = through(45);
+    Require(standard > 105 && standard < 160, "the default Cristal panel lets about half of the game through");
+    Require(faint > standard + 30 && faint < 215, "the opacity setting still applies to Cristal");
+    white.Shutdown();
+}
+
+// Review pictures of every theme and mode, composited by the in-game overlay pass over a
+// synthetic scene or over a 1920x1080 PNG named on the command line.
+void PreviewOverlay(Surface& surface, ui::UiRenderer& renderer, const char* picture) {
+    using namespace ui;
+    const auto size = surface.vk.swapchain_extent;
+    const size_t bytes = size_t{size.width} * size.height * 4;
+    std::vector<uint8_t> scene(bytes, 255);
+    if (picture) {
+        png_image png{};
+        png.version = PNG_IMAGE_VERSION;
+        Require(png_image_begin_read_from_file(&png, picture) != 0 && png.width == size.width &&
+                    png.height == size.height, "a 1920x1080 PNG");
+        png.format = PNG_FORMAT_BGRA;
+        Require(png_image_finish_read(&png, nullptr, scene.data(), 0, nullptr) != 0, "decode the picture");
+        for (size_t at = 3; at < bytes; at += 4) scene[at] = 255;
+    } else {
+        // Masonry top left, bright sky and a white glare top right, dark and striped ground below.
+        for (uint32_t y = 0; y < size.height; ++y) {
+            for (uint32_t x = 0; x < size.width; ++x) {
+                const float v = y / float(size.height);
+                float rgb[3]{96 + 230 * v, 158 + 146 * v, 232 + 32 * v};
+                if (v > .56f) {
+                    const float shade = ((x + y) / 90 % 2 ? .8f : 1.f) * (x < 960 ? .42f : 1.f) * (1.56f - v);
+                    rgb[0] = 96 * shade, rgb[1] = 118 * shade, rgb[2] = 88 * shade;
+                } else if (x < 800) {
+                    const bool joint = y % 34 < 3 || (x + (y / 34 % 2) * 40) % 80 < 3;
+                    const float tone = joint ? 84.f : 150.f + 22.f * ((x / 80 + y / 34) % 3);
+                    rgb[0] = tone, rgb[1] = tone * .93f, rgb[2] = tone * .86f;
+                } else if (x > 1500 && y < 330) {
+                    rgb[0] = rgb[1] = rgb[2] = 250;
+                }
+                auto* out = &scene[4 * (size_t{y} * size.width + x)];
+                for (int c = 0; c < 3; ++c) out[2 - c] = static_cast<uint8_t>(std::clamp(rgb[c], 0.f, 255.f));
+            }
+        }
+    }
+    gpu::DeviceBumpBuffer staging;
+    Require(staging.Init(&surface.vk, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT) && staging.IsCoherent(),
+            "scene staging");
+    std::memcpy(staging.MappedBase(), scene.data(), bytes);
+    PerfOverlay overlay;
+    MariachiiConfig cfg;
+    // Blend one overlay onto the picture so far. A strained sample runs at 30 FPS below 720p while compiling.
+    auto layer = [&](OverlayTheme theme, OverlayMode mode, OverlayPos corner, unsigned percent = 80,
+                     bool strained = false) {
+        cfg.overlay_theme = theme;
+        cfg.overlay_mode = mode;
+        cfg.overlay_pos = corner;
+        cfg.overlay_size_pct = percent;
+        cfg.overlay_hotkey = strained;
+        overlay.Configure(&renderer, cfg, "");
+        PerfFrameSample sample{16.67f, 8.4f, 3.5f, .8f, 1.3f, 2.8f, 5.8f, 2841, 132, 1476, 2908, 416, 0, 0, 1284, 0.f,
+                               1920, 1080};
+        if (strained) sample = {33.3f, 21.6f, 11.2f, 2.4f, 3.9f, 4.1f, 14.7f, 6126, 126, 2950, 812, 0, 0, 0, 12840, 0.f,
+                                1152, 648};
+        for (unsigned i = 0; i < PerfOverlay::kHistoryLen + 12; ++i) {
+            if (!strained) sample.frame_dt_ms = i == 44 ? 29.f : i == 79 ? 21.f : 16.67f;
+            overlay.PushFrameSample(sample);
+        }
+        if (strained) {
+            sample.shaders_compiling = 7;
+            sample.shaders_compiled_frame = 5;
+            sample.shader_compile_ms = 23.4f;
+            overlay.PushFrameSample(sample);
+        }
+        surface.Submit(renderer, staging.Handle(), [&](VkCommandBuffer cb, VkImageView view, uint32_t w, uint32_t h,
+                                                       uint32_t slot) { overlay.Render(cb, view, w, h, slot); });
+        std::memcpy(staging.MappedBase(), surface.readback.MappedBase(), bytes);
+    };
+    auto save = [&](const char* name) {
+        surface.Save(name);
+        std::memcpy(staging.MappedBase(), scene.data(), bytes);
+    };
+    const auto full = OverlayMode::Full, compact = OverlayMode::Compact, fps = OverlayMode::Minimal;
+    using Corner = OverlayPos;
+    const std::pair<OverlayTheme, const char*> themes[]{
+        {OverlayTheme::Jardin, "jardin"}, {OverlayTheme::Sol, "sol"}, {OverlayTheme::Cristal, "cristal"}};
+    for (const auto& [theme, name] : themes) {
+        // Full, Compact and FPS at the default size, then Full at the largest size in the last corner.
+        layer(theme, full, Corner::TopLeft);
+        layer(theme, compact, Corner::TopRight);
+        layer(theme, fps, Corner::BottomLeft);
+        layer(theme, full, Corner::BottomRight, MariachiiConfig::kMaxOverlaySize);
+        save((std::string(name) + "_modes").c_str());
+        // The strained sample in each mode at 100 %, beside a steady Full at the same size.
+        layer(theme, full, Corner::TopRight, 100, true);
+        layer(theme, compact, Corner::BottomRight, 100, true);
+        layer(theme, fps, Corner::BottomLeft, 100, true);
+        layer(theme, full, Corner::TopLeft, 100);
+        save((std::string(name) + "_strained").c_str());
+        // One mode alone in the top right corner, which a capture with its own overlay leaves free.
+        layer(theme, full, Corner::TopRight);
+        save((std::string(name) + "_full").c_str());
+        layer(theme, compact, Corner::TopRight);
+        save((std::string(name) + "_compact").c_str());
+        layer(theme, fps, Corner::TopRight);
+        save((std::string(name) + "_fps").c_str());
+    }
+    layer(OverlayTheme::Jardin, full, Corner::TopLeft);
+    layer(OverlayTheme::Cristal, full, Corner::TopRight);
+    layer(OverlayTheme::Jardin, compact, Corner::BottomLeft);
+    layer(OverlayTheme::Cristal, compact, Corner::BottomRight);
+    save("compare");
+    staging.Shutdown();
 }
 
 void TestInterfaceLanguages(Surface& surface, ui::UiRenderer& renderer) {
@@ -1719,7 +1892,13 @@ void TestMenu(Surface& surface, ui::UiRenderer& renderer) {
     Require(cfg.overlay_theme == OverlayTheme::Sol && cfg.Theme() == previous_theme, "independent overlay theme");
     shot(Page::Overlay, "overlay_sol");
     key(0);
-    Require(cfg.overlay_theme == OverlayTheme::Jardin, "only two overlay themes");
+    Require(cfg.overlay_theme == OverlayTheme::Cristal && cfg.Theme() == previous_theme, "the plain overlay theme");
+    shot(Page::Overlay, "overlay_cristal");
+    key(14);
+    Require(cfg.overlay_theme == OverlayTheme::Sol, "left returns to the previous overlay theme");
+    key(15);
+    key(0);
+    Require(cfg.overlay_theme == OverlayTheme::Jardin, "three overlay themes in a ring");
     key(13);
     key(14);
     Require(cfg.overlay_size_pct == 80, "overlay size starts at the lower bound");
@@ -2362,6 +2541,14 @@ int main(int argc, char** argv) {
         Require(renderer.Init(&surface.vk), "init overlay preview");
         TestPerfOverlay(surface, renderer);
         std::puts("Performance overlay OK");
+        return 0;
+    }
+    if ((argc == 3 || argc == 4) && std::string_view(argv[2]) == "--overlay-preview") {
+        Surface surface(argv[1]);
+        ui::UiRenderer renderer;
+        Require(renderer.Init(&surface.vk), "init overlay pictures");
+        PreviewOverlay(surface, renderer, argc == 4 ? argv[3] : nullptr);
+        std::puts("Performance overlay pictures OK");
         return 0;
     }
     if (argc == 3 && std::string_view(argv[2]) == "--keyboard") {

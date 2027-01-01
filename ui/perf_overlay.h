@@ -85,6 +85,8 @@ public:
 private:
     void Build();
     void DrawCounters(OverlayMode m);
+    void DrawCristal(OverlayMode m);
+    void Place(size_t mark, float w, float h);
 #if defined(MARIACHII_TESTER_BUILD) && !defined(MARIACHII_PUBLIC_BUILD)
     bool HasActiveUploadToast(platform::tester::UploadProgress* out_prog = nullptr) const;
     void DrawUploadToast(const platform::tester::UploadProgress& prog, OverlayMode m);

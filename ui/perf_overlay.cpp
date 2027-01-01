@@ -355,6 +355,14 @@ constexpr Palette sol{
     Ink(0xfff4dc), Ink(0xffdbac), Ink(0x242139), Ink(0x625575), Ink(0xee8649), Ink(0xb43833),
     Ink(0x275fa1), Ink(0x007347), Ink(0x985200), Ink(0xba183b), Ink(0x311434, .065f),
     Ink(0x079860), Ink(0xe4910a), Ink(0xdc3156)};
+// Cristal is neutral: white values and dimmer labels on dark glass, a hairline rim, and colour
+// only where it reports a state. It has no artwork, so gold and blue repeat the two inks.
+constexpr Palette cristal{
+    Ink(0x0a0c10), Ink(0x0a0c10), Ink(0xffffff, .95f), Ink(0xffffff, .65f), Ink(0xffffff, .09f),
+    Ink(0xffffff, .65f), Ink(0xffffff, .95f), Ink(0x6fe3a6), Ink(0xffc65c), Ink(0xff6f78),
+    Ink(0xffffff, .3f), Ink(0xffffff, .42f), Ink(0xffc65c), Ink(0xff6f78)};
+// Cristal's panel takes this share of the opacity setting: 52 % at the default 82 %.
+constexpr float kGlassShare = .64f;
 
 // Fit each counter as a unit. Never truncate a time, count or shortcut.
 void Text(UiRenderer& r, float x, float cy, const char* label, float size, Color color,
@@ -370,6 +378,35 @@ void Text(UiRenderer& r, float x, float cy, const char* label, float size, Color
 void Badge(UiRenderer& r, float x, float cy, float width, const char* name, Color tint) {
     r.DrawRect(x, cy - 12, width, 24, 7, tint.WithAlpha(.11f), tint.WithAlpha(.42f), 1.f);
     Text(r, x + width * .5f, cy, name, 13.5f, tint, true, center, width - 12);
+}
+
+// The console this build runs on, or the Fat/Slim limits it simulates. Full mode spells those out.
+struct Hardware {
+    char name[48];
+    ::mariachii::platform::ConsoleModel console;
+    bool simulated, extended;
+};
+Hardware DescribeHardware(bool full) {
+    Hardware hw{};
+    const auto ballast = HOT_PARAM(sim_dm_ballast_mib);
+    const auto gpu_scale = HOT_PARAM(sim_gpu_scale_pct);
+    hw.simulated = ballast > 0 || gpu_scale > 100;
+    const auto actual = ::mariachii::hot::GlobalHotConfig().TelemetrySnapshot().sim_dm_ballast_actual_mib;
+    hw.extended = full && hw.simulated;
+    hw.console = ::mariachii::platform::DetectConsoleModel();
+    std::snprintf(hw.name, sizeof(hw.name), "%s",
+                  hw.simulated ? "PS5 FAT/SLIM" : ::mariachii::platform::ConsoleModelName(hw.console));
+    if (hw.extended && actual && gpu_scale > 100) {
+        if (actual % 1024 == 0)
+            std::snprintf(hw.name, sizeof(hw.name), "PS5 FAT/SLIM -%uG %u%%", actual / 1024, gpu_scale);
+        else
+            std::snprintf(hw.name, sizeof(hw.name), "PS5 FAT/SLIM -%.1fG %u%%", actual / 1024.f, gpu_scale);
+    } else if (hw.extended && actual) {
+        std::snprintf(hw.name, sizeof(hw.name), "PS5 FAT/SLIM -%uM", actual);
+    } else if (hw.extended && gpu_scale > 100) {
+        std::snprintf(hw.name, sizeof(hw.name), "PS5 FAT/SLIM %u%%", gpu_scale);
+    }
+    return hw;
 }
 #endif
 
@@ -397,18 +434,238 @@ void Decorations(UiRenderer& r, OverlayMode mode, bool light, float w, float h, 
 } // namespace
 
 void DrawOverlayThemes(UiRenderer& r, OverlayTheme selected, float end, float cy) {
-    const auto swatch = [&](float x, const char* label, const Palette& p, Sprite motif, bool active) {
-        r.DrawGradientRect(x, cy - 26, 170, 52, 14, p.paper, p.edge, 1);
+    const auto swatch = [&](float x, const char* label, const Palette& p, const Sprite* motif, bool active,
+                            float glass = 1.f) {
+        r.DrawGradientRect(x, cy - 26, 170, 52, 14, p.paper.WithAlpha(glass), p.edge.WithAlpha(glass), 1);
         r.DrawRect(x, cy - 26, 170, 52, 14, clear, p.rim.WithAlpha(active ? 1.f : .4f), active ? 2.5f : 1.f);
         if (active) r.DrawIcon(UiIcon::Check, x + 21, cy, 21, p.paper, p.text);
         Text(r, x + 39, cy, label, 19, p.text);
-        motif.Draw(r, x + 110, cy - 25, 53);
+        if (motif) motif->Draw(r, x + 110, cy - 25, 53);
     };
-    swatch(end - 353, "Jardín", jardin, bird, selected == OverlayTheme::Jardin);
-    swatch(end - 170, "Sol", sol, butterfly, selected == OverlayTheme::Sol);
+    swatch(end - 536, "Jardín", jardin, &bird, selected == OverlayTheme::Jardin);
+    swatch(end - 353, "Sol", sol, &butterfly, selected == OverlayTheme::Sol);
+    // Cristal shows what it is: glass over the row behind it and a few plain frame-time bars.
+    swatch(end - 170, "Cristal", cristal, nullptr, selected == OverlayTheme::Cristal, .62f);
+    constexpr float bars[]{9, 12, 10, 21, 11, 13, 10};
+    for (int i = 0; i < 7; ++i) {
+        const auto ink = bars[i] > 20 ? cristal.amber : cristal.text.WithAlpha(.6f);
+        r.DrawRect(end - 55 + i * 6.f, cy + 11 - bars[i], 4, bars[i], 1, ink);
+    }
+}
+
+// Cristal draws the counters of the other themes on one translucent panel, without the wordmark,
+// the artwork or the credit. Each number starts or ends on a fixed edge and the digits share one
+// width, so nothing moves while a value changes. Every quad samples the font atlas, which makes
+// the whole overlay one instanced draw.
+void PerfOverlay::DrawCristal(OverlayMode mode) {
+    auto& r = *renderer_;
+    const auto mark = r.Mark();
+    const auto& p = cristal;
+    const bool full = mode == OverlayMode::Full;
+    const bool compact = mode == OverlayMode::Compact;
+    const float fps = std::min(999.9f, 1000.f / std::max(ema_dt_ms_, 1.f));
+    const auto rate = fps >= 58.f ? p.good : fps >= 45.f ? p.warm : p.bad;
+    const bool nightly = std::string_view(MARIACHII_DISPLAY_VERSION).starts_with("Nightly-");
+    const bool has_res = last_.render_width > 0u && last_.render_height > 0u;
+
+    // Type sizes: counters, the first row beside the FPS figure, captions and fine print.
+    constexpr float text = 15.5f, lead = 16.5f, small = 13.f, fine = 12.f;
+    const float pad = full ? 17.f : compact ? 15.f : 13.f;
+    const float big = full ? 36.f : compact ? 28.f : 26.f;
+    const float cy = full ? 29.f : compact ? 23.f : 20.f;
+    const float fps_edge = pad + big * 2.f;             // "00.0" is two ems wide
+    const float fps_end = fps_edge + 6 + small * 1.73f; // and "FPS" 1.73
+    constexpr float time_w = 72, res_w = 85, hint_w = 110;
+    const float version_w = !full && !nightly ? 0.f
+                          : std::min(220.f, r.MeasureText(MARIACHII_DISPLAY_VERSION, full ? small : fine, true));
+    float badge_w = 0;
+#ifndef MARIACHII_PUBLIC_BUILD
+    const auto hw = DescribeHardware(full);
+    badge_w = r.MeasureText(hw.name, fine, true) + 14;
+    const auto badge = [&](float x, float y) {
+        const auto ink = hw.simulated ? p.warm : p.text;
+        r.DrawRect(x, y - 9.5f, badge_w, 19, 5, ink.WithAlpha(.12f));
+        Text(r, x + badge_w * .5f, y, hw.name, fine, ink, true, center);
+    };
+#endif
+    float w, h;
+    if (full) {
+        w = 2 * pad + version_w + (badge_w > 0 ? 8 + badge_w : 0) + 18 + (hotkey_ < 2 ? hint_w : 0);
+        w = std::max(462.f, w);
+        h = 242;
+    } else if (compact) {
+        w = fps_end + 18 + time_w + (has_res ? 14 + res_w : 0) + (badge_w > 0 ? 12 + badge_w : 0) + pad;
+        w = std::max(356.f, w);
+        h = nightly ? 85 : 68;
+    } else {
+        w = fps_end + (badge_w > 0 ? 10 + badge_w : 0) + pad;
+        h = nightly ? 56 : 40;
+    }
+    if (!full && nightly) w = std::max(w, 2 * pad + version_w);
+    // Whole pixels at every size keep the rim and the rules one pixel wide.
+    const float px = 1.f / scale_;
+    const auto snap = [&](float v) { return std::round(v * scale_) * px; };
+    w = snap(w);
+    h = snap(h);
+    const float edge = w - pad;
+    r.DrawRect(0, 0, w, h, 12, p.paper.WithAlpha(opacity_ * kGlassShare));
+    r.DrawRect(0, 0, w, h, 12, clear, p.rim, 1.f);
+
+    const auto rule = [&](float x, float y, float width, Color ink) { r.DrawRect(x, snap(y), width, px, 0, ink); };
+    // A number that ends on a fixed edge, with its unit after it.
+    const auto figure = [&](float end, float y, const char* number, const char* unit, float size, float room) {
+        Text(r, end, y, number, size, p.text, true, right, room);
+        Text(r, end + size * .27f, y, unit, size, p.muted);
+    };
+    // A caption, its value and an optional unit in a row from a fixed start.
+    const auto run = [&](float x, float y, const char* name, const char* number, const char* unit = nullptr) {
+        Text(r, x, y, name, text, p.muted);
+        x += r.MeasureText(name, text, true) + text * .36f;
+        Text(r, x, y, number, text, p.text);
+        if (unit) Text(r, x + r.MeasureText(number, text, true) + text * .27f, y, unit, text, p.muted);
+    };
+
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "%.1f", fps);
+    Text(r, fps_edge, cy, buf, big, rate, true, right, big * 2.15f);
+    Text(r, fps_edge + 6, cy + .387f * (big - small), "FPS", small, p.muted);
+    if (nightly && !full) Text(r, pad, h - 14, MARIACHII_DISPLAY_VERSION, fine, p.muted, true, left, version_w);
+#ifndef MARIACHII_PUBLIC_BUILD
+    if (!full && !compact) badge(fps_end + 10, cy);
+#endif
+    if (full || compact) {
+        const float line = cy + .387f * (big - lead);
+        float end = edge;
+#ifndef MARIACHII_PUBLIC_BUILD
+        if (compact) {
+            badge(end - badge_w, line);
+            end -= badge_w + 12;
+        }
+#endif
+        if (has_res) {
+            const Color ink = last_.render_height < 540u ? p.bad : last_.render_height < 720u ? p.warm : p.text;
+            std::snprintf(buf, sizeof(buf), "%u×%u", last_.render_width, last_.render_height);
+            Text(r, end, line, buf, lead, ink, true, right, res_w);
+            end -= res_w + 14;
+        }
+        std::snprintf(buf, sizeof(buf), "%.2f", ema_dt_ms_);
+        figure(end - 29, line, buf, "ms", lead, 44);
+    }
+
+    if (compact) {
+        constexpr float row = 50;
+        Text(r, pad, row, "CPU", text, p.muted);
+        std::snprintf(buf, sizeof(buf), "%.1f", ema_cpu_ms_);
+        figure(84, row, buf, "ms", text, 32);
+        Text(r, 128, row, "GPU", text, p.muted);
+        std::snprintf(buf, sizeof(buf), "%.1f", ema_gpu_ms_);
+        figure(198, row, buf, "ms", text, 32);
+        std::snprintf(buf, sizeof(buf), "%u", last_.draws);
+        run(242, row, "Draws", buf);
+    }
+
+    if (full) {
+        // Newest sample on the right, with the scale, thresholds and 60 Hz guide of the other themes.
+        // The guide is labelled beside the bars, where a slow frame cannot cover it.
+        constexpr float gy = 55, gh = 42;
+        const float gw = edge - pad - 54, step = gw / kHistoryLen;
+        const uint32_t oldest = (hist_head_ + kHistoryLen - hist_count_) % kHistoryLen;
+        for (uint32_t i = 0; i < hist_count_; ++i) {
+            const float ms = dt_history_[(oldest + i) % kHistoryLen];
+            const float height = std::clamp(ms / 33.33f, .04f, 1.f) * gh;
+            const auto bar = ms <= 17.5f ? p.bar : ms <= 24.f ? p.amber : p.red;
+            r.DrawRect(pad + (kHistoryLen - hist_count_ + i) * step, gy + gh - height, step - .8f, height, .6f, bar);
+        }
+        rule(pad, gy + gh * .5f, gw, p.graph);
+        Text(r, edge, gy + gh * .5f, "16.7 ms", fine, p.muted, true, right);
+
+        // Caption, value and unit on the left, then details in columns that end at the right edge.
+        constexpr float rows[]{115, 140, 165, 190};
+        constexpr float number = 124;
+        const float detail = edge - 245;
+        const float cols[]{detail, detail + 58, detail + 127, detail + 184.5f};
+        Text(r, pad, rows[0], "CPU", text, p.muted);
+        std::snprintf(buf, sizeof(buf), "%.1f", ema_cpu_ms_);
+        figure(number, rows[0], buf, "ms", text, 36);
+        const auto phase = [&](int i, const char* name, float ms) {
+            std::snprintf(buf, sizeof(buf), "%.1f", ms);
+            run(cols[i], rows[0], name, buf);
+        };
+        phase(0, "P", ema_parse_ms_);
+        phase(1, "VB", ema_vb_ms_);
+        phase(2, "T", ema_tex_ms_);
+        phase(3, "4W", ema_rec_ms_);
+
+        Text(r, pad, rows[1], "GPU", text, p.muted);
+        std::snprintf(buf, sizeof(buf), "%.1f", ema_gpu_ms_);
+        figure(number, rows[1], buf, "ms", text, 36);
+        std::snprintf(buf, sizeof(buf), "%u", last_.draws);
+        run(cols[0], rows[1], "Draws", buf);
+        std::snprintf(buf, sizeof(buf), "%u", last_.passes);
+        run(cols[2], rows[1], "Passes", buf);
+
+        Text(r, pad, rows[2], "VRAM", text, p.muted);
+        std::snprintf(buf, sizeof(buf), "%u", last_.tex_vram_mib);
+        figure(number, rows[2], buf, "MiB", text, 36);
+        std::snprintf(buf, sizeof(buf), "%u", last_.dm_free_mib);
+        run(cols[0], rows[2], "DM free", buf, "MiB");
+        if (last_.dm_packed_mib) {
+            std::snprintf(buf, sizeof(buf), "%u", last_.dm_packed_mib);
+            run(cols[3], rows[2], "Z", buf);
+        }
+
+        // Keep the last batch's cost visible after the 750 ms activity indication expires.
+        const uint64_t now = platform::NowNs();
+        const bool busy = last_.shaders_compiling || now < shader_active_until_ns_;
+        const auto state = busy ? p.warm : p.good;
+        Text(r, pad, rows[3], "Shaders", text, p.muted);
+        if (busy)
+            r.DrawIcon(UiIcon::Spinner, 96, rows[3], 16, state, clear, (now % 1000000000ull) * -6.2831853e-9f);
+        else
+            r.DrawIcon(UiIcon::Check, 96, rows[3], 16, state);
+        Text(r, 107, rows[3], busy ? "Compiling" : "Ready", text, state);
+        if (last_.shaders_compiling) {
+            std::snprintf(buf, sizeof(buf), "%u queued  %.0f ms", last_.shaders_compiling, recent_shader_ms_);
+        } else if (recent_shader_compiled_) {
+            std::snprintf(buf, sizeof(buf), "Last %u in %.0f ms", recent_shader_compiled_, recent_shader_ms_);
+        } else if (recent_shader_ms_ > 0) {
+            std::snprintf(buf, sizeof(buf), "%.0f ms", recent_shader_ms_);
+        } else {
+            buf[0] = 0;
+        }
+        Text(r, cols[0], rows[3], buf, text, busy ? state : p.text, true, left, 115);
+        std::snprintf(buf, sizeof(buf), "%u", last_.shaders_cached);
+        run(cols[2], rows[3], "Cached", buf);
+
+        constexpr float foot = 224;
+        rule(pad, 208, edge - pad, p.rim);
+        Text(r, pad, foot, MARIACHII_DISPLAY_VERSION, small, p.muted, true, left, version_w);
+#ifndef MARIACHII_PUBLIC_BUILD
+        badge(pad + version_w + 8, foot);
+#endif
+        if (hotkey_ < 2) {
+            Text(r, edge, foot, "Mode", small, p.muted, true, right);
+            float key = edge - 43.5f;
+            const auto cap = [&](const char* name, float width) {
+                r.DrawRect(key - width, foot - 9, width, 18, 5, clear, p.text.WithAlpha(.32f), 1.f);
+                Text(r, key - width * .5f, foot, name, 11, p.text, true, center);
+                key -= width;
+            };
+            if (hotkey_) {
+                cap("Touchpad", 66);
+            } else {
+                cap("R3", 25);
+                Text(r, key - 8, foot, "+", fine, p.muted, true, center);
+                key -= 16;
+                cap("L3", 25);
+            }
+        }
+    }
+    Place(mark, w, h);
 }
 
 void PerfOverlay::DrawCounters(OverlayMode mode) {
+    if (theme_ == OverlayTheme::Cristal) return DrawCristal(mode);
     auto& r = *renderer_;
     const auto mark = r.Mark();
     const bool full = mode == OverlayMode::Full;
@@ -427,27 +684,11 @@ void PerfOverlay::DrawCounters(OverlayMode mode) {
 #endif
     float panel_w = w;
 #ifndef MARIACHII_PUBLIC_BUILD
-    const auto ballast = HOT_PARAM(sim_dm_ballast_mib);
-    const auto gpu_scale = HOT_PARAM(sim_gpu_scale_pct);
-    const bool simulated = ballast > 0 || gpu_scale > 100;
-    const auto actual = ::mariachii::hot::GlobalHotConfig().TelemetrySnapshot().sim_dm_ballast_actual_mib;
-    const bool extended = full && simulated;
-    char hardware[48];
-    const auto console = ::mariachii::platform::DetectConsoleModel();
-    std::snprintf(hardware, sizeof(hardware), "%s",
-                  simulated ? "PS5 FAT/SLIM" : ::mariachii::platform::ConsoleModelName(console));
-    if (extended && actual && gpu_scale > 100) {
-        if (actual % 1024 == 0)
-            std::snprintf(hardware, sizeof(hardware), "PS5 FAT/SLIM -%uG %u%%", actual / 1024, gpu_scale);
-        else
-            std::snprintf(hardware, sizeof(hardware), "PS5 FAT/SLIM -%.1fG %u%%", actual / 1024.f, gpu_scale);
-    } else if (extended && actual) {
-        std::snprintf(hardware, sizeof(hardware), "PS5 FAT/SLIM -%uM", actual);
-    } else if (extended && gpu_scale > 100) {
-        std::snprintf(hardware, sizeof(hardware), "PS5 FAT/SLIM %u%%", gpu_scale);
-    }
+    const auto hw = DescribeHardware(full);
+    const bool simulated = hw.simulated, extended = hw.extended;
+    const char* const hardware = hw.name;
     const float hw_width = extended ? 135.f : simulated ? 110.f
-                           : console == ::mariachii::platform::ConsoleModel::Pro ? 82.f : 52.f;
+                           : hw.console == ::mariachii::platform::ConsoleModel::Pro ? 82.f : 52.f;
     const float dev_ver_w = full ? std::min(136.f, r.MeasureText(MARIACHII_DISPLAY_VERSION, 15.5f, true)) : 0.f;
     const float hw_x = full ? std::max(247.f, 171.f + dev_ver_w + 10.f) : compact ? 151.f : w - 50;
     if (!full && !compact) panel_w += hw_width + 12;
@@ -633,16 +874,21 @@ void PerfOverlay::DrawCounters(OverlayMode mode) {
     constexpr unsigned period = 312;
     const float motion = std::sin((sample_count_ % period) * (6.2831853f / period));
     Decorations(r, mode, light, panel_w, h, motion);
+    Place(mark, panel_w, h);
+}
+
+// Scale the panel drawn since `mark` at the origin into its corner and publish the screen area it covers.
+void PerfOverlay::Place(size_t mark, float w, float h) {
     const bool east = pos_ == OverlayPos::TopRight || pos_ == OverlayPos::BottomRight;
     const bool south = pos_ == OverlayPos::BottomLeft || pos_ == OverlayPos::BottomRight;
     const float margin = 8 + 35 * scale_;
-    const float x = east ? UiRenderer::kVirtualW - margin - panel_w * scale_ : margin;
+    const float x = east ? UiRenderer::kVirtualW - margin - w * scale_ : margin;
     const float y = south ? UiRenderer::kVirtualH - margin - h * scale_ : margin;
-    r.TransformFrom(mark, 1.f, std::round(x), std::round(y), scale_, 0, 0);
+    renderer_->TransformFrom(mark, 1.f, std::round(x), std::round(y), scale_, 0, 0);
     const uint64_t rx0 = static_cast<uint64_t>(std::max(0.f, std::floor(x - 16.f)));
     const uint64_t ry0 = static_cast<uint64_t>(std::max(0.f, std::floor(y - 16.f)));
     const uint64_t rx1 = static_cast<uint64_t>(std::min(static_cast<float>(UiRenderer::kVirtualW),
-                                                        std::ceil(x + panel_w * scale_ + 16.f)));
+                                                        std::ceil(x + w * scale_ + 16.f)));
     const uint64_t ry1 = static_cast<uint64_t>(std::min(static_cast<float>(UiRenderer::kVirtualH),
                                                         std::ceil(y + h * scale_ + 16.f)));
     last_rect_packed_.store(rx0 | (ry0 << 16) | (rx1 << 32) | (ry1 << 48), std::memory_order_release);

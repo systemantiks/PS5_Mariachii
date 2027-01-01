@@ -28,9 +28,11 @@ Save State, Load State and Quick Resume are available from the Sol Quick Menu. L
 
 ## Performance overlay
 
-Open **Settings → Performance Overlay** to choose **Jardín** or **Sol**. Each player starts with Jardín at **80%**, the smallest size. Size goes up to 130% in 5% steps. Changing the size keeps the same counters, and changing the overlay theme leaves Home untouched. The overlay and its controls use English regardless of the interface or game language.
+Open **Settings → Performance Overlay** to choose **Jardín**, **Sol** or **Cristal**. Each player starts with Jardín at **80%**, the smallest size. Size goes up to 130% in 5% steps. Changing the size keeps the same counters, and changing the overlay theme leaves Home untouched. The overlay and its controls use English regardless of the interface or game language.
 
 Press **L3 + R3** during play to cycle through Off, FPS, Compact and Full. You can change the shortcut to Touchpad or disable it. Full shows the build version next to **Mariachii** and the last 120 frames as bars, newest on the right. Green bars take up to 17.5 ms, amber up to 24 ms and red longer. The guide marks 16.7 ms.
+
+**Cristal** shows the same counters in every mode on one translucent panel, without the wordmark, the artwork or the credit. Its panel uses 64% of the **Opacity** setting so the game stays visible through it. Bars up to 17.5 ms are white, and the 16.7 ms guide is labelled beside the graph.
 
 The shader row turns amber while compiling and shows queued work, accumulated compile time and the cache count. It holds the result for 750 ms, then turns green and keeps the last batch time visible.
 
@@ -153,7 +155,7 @@ A dialog keeps the underlying scene at 1920 × 1080 until the renderer averages 
 
 The overlay gets its Alpha label from the PS5 package at build time. For example, `01.000.004` follows Alpha 1.2 as **Alpha 1.3**. If the [release notes](../docs/releases/) call that package **Alpha 2**, the next package will show **Alpha 2.1**. Incremental builds pick up both changes automatically. Run `python3 tools/package_homebrew.py --display-version` from the project root to check the label offline.
 
-The [overlay artwork](sources/overlay.svg) is shared by the menu and the in-game display. Rebuild it with `rsvg-convert ui/sources/overlay.svg -o ui/assets/overlay.png` using librsvg 2.63.4. For native previews, create a local output directory and run `./build-host/mariachii-menu-test /path/to/output --overlay` from the project root.
+The [overlay artwork](sources/overlay.svg) is shared by the menu and the in-game display. Rebuild it with `rsvg-convert ui/sources/overlay.svg -o ui/assets/overlay.png` using librsvg 2.63.4. For native previews, create a local output directory and run `./build-host/mariachii-menu-test /path/to/output --overlay` from the project root. Use `--overlay-preview [picture.png]` instead to draw every theme and mode over a sample scene or over your own 1920×1080 picture.
 
 `./tools/build.sh` copies the models, music, images, CA bundle and notices into the title's `ui/` directory. The [credits](../NOTICE.md) and `LICENSES/` also ship at the title root. Keep all of these files together. Open **About Mariachii** and press **Square** for **Licenses**. The model attribution is in [Controllers.txt](assets/Controllers.txt). The package includes notices for [Octicons](assets/LICENSE-octicons.txt), [flag-icons](assets/LICENSE-flag-icons.txt) and [Bootstrap Icons](assets/LICENSE-bootstrap-icons.txt).
 

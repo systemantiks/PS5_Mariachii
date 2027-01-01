@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <png.h>
 #include <string>
 
@@ -82,7 +83,10 @@ struct Surface {
         vk.Shutdown();
     }
 
-    void Submit(ui::UiRenderer& ren, VkBuffer guest = VK_NULL_HANDLE) {
+    // `over` paints on the guest picture in a pass that loads and blends, as the recorder runs
+    // the in-game overlay after its swapchain blit.
+    using Paint = std::function<void(VkCommandBuffer, VkImageView, uint32_t, uint32_t, uint32_t)>;
+    void Submit(ui::UiRenderer& ren, VkBuffer guest = VK_NULL_HANDLE, const Paint& over = {}) {
         const auto size = vk.swapchain_extent;
         vk.ResetCommandPool(vk.device, pool, 0);
         VkCommandBufferBeginInfo begin{};
@@ -96,12 +100,23 @@ struct Surface {
         VkBufferImageCopy copy{};
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.imageExtent = {size.width, size.height, 1};
-        const auto stage = guest ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        VkPipelineStageFlags stage = guest ? VK_PIPELINE_STAGE_TRANSFER_BIT
+                                           : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         b.dstAccessMask = guest ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         b.newLayout = guest ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, stage, 0, 0, nullptr, 0, nullptr, 1, &b);
         if (guest) vk.CmdCopyBufferToImage(cb, guest, image, b.newLayout, 1, &copy);
         else ren.RecordMenu(cb, target, frame++ % ui::UiRenderer::kFrameSlots);
+        if (guest && over) {
+            b.srcAccessMask = b.dstAccessMask;
+            b.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            b.oldLayout = b.newLayout;
+            b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            vk.CmdPipelineBarrier(cb, stage, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                  0, 0, nullptr, 0, nullptr, 1, &b);
+            stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            over(cb, target, size.width, size.height, frame++ % ui::UiRenderer::kFrameSlots);
+        }
         b.srcAccessMask = b.dstAccessMask;
         b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         b.oldLayout = b.newLayout;
@@ -139,17 +154,21 @@ struct Surface {
         }
         const size_t min_bright = compact_hud ? 12u : pixels / 1400;
         Require(bright > min_bright && dark > pixels / 1800, name.c_str());
-        if (!output.empty()) {
-            png_image png{};
-            png.version = PNG_IMAGE_VERSION;
-            png.width = size.width;
-            png.height = size.height;
-            png.format = PNG_FORMAT_BGRA;
-            Require(
-                png_image_write_to_file(&png, (output + "/" + name + ".png").c_str(), 0, data, 0, nullptr) != 0,
-                "write screenshot");
-        }
+        Save(name);
         return hash;
+    }
+
+    // Write the last submitted frame to the output folder, when there is one.
+    void Save(const std::string& name) {
+        if (output.empty()) return;
+        png_image png{};
+        png.version = PNG_IMAGE_VERSION;
+        png.width = vk.swapchain_extent.width;
+        png.height = vk.swapchain_extent.height;
+        png.format = PNG_FORMAT_BGRA;
+        Require(png_image_write_to_file(&png, (output + "/" + name + ".png").c_str(), 0, readback.MappedBase(), 0,
+                                        nullptr) != 0,
+                "write screenshot");
     }
 };
 } // namespace mariachii::ui::test

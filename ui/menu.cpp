@@ -314,7 +314,9 @@ void Menu::ChangeOption(int step) {
             cfg_.overlay_pos = static_cast<OverlayPos>(cycle(static_cast<uint32_t>(cfg_.overlay_pos), 4));
         if (row_ == 2) slider(cfg_.overlay_opacity_pct, 5, 45, 96);
         if (row_ == 3) cfg_.overlay_hotkey = cycle(cfg_.overlay_hotkey, 3);
-        if (row_ == 4) cfg_.overlay_theme = static_cast<OverlayTheme>(cycle(static_cast<unsigned>(cfg_.overlay_theme), 2));
+        if (row_ == 4)
+            cfg_.overlay_theme = static_cast<OverlayTheme>(cycle(static_cast<unsigned>(cfg_.overlay_theme),
+                                                                 static_cast<int>(OverlayTheme::Count)));
         if (row_ == 5)
             slider(cfg_.overlay_size_pct, MariachiiConfig::kOverlaySizeStep,
                    MariachiiConfig::kMinOverlaySize, MariachiiConfig::kMaxOverlaySize);

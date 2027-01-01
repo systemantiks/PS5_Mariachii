@@ -72,7 +72,8 @@ bool MariachiiConfig::Load(const char* path) {
             const uint32_t op = ParseU32(v, 82);
             overlay_opacity_pct = (op >= 40 && op <= 100) ? op : 82u;
         } else if (k == "overlay_theme") {
-            overlay_theme = v == "sol" ? OverlayTheme::Sol : OverlayTheme::Jardin;
+            overlay_theme = v == "sol" ? OverlayTheme::Sol
+                          : v == "cristal" ? OverlayTheme::Cristal : OverlayTheme::Jardin;
         } else if (k == "overlay_size_pct") {
             const auto pct = v.size() <= 3 && v.find_first_not_of("0123456789") == std::string::npos
                                  ? ParseU32(v, kMinOverlaySize) : kMinOverlaySize;
@@ -205,7 +206,8 @@ bool MariachiiConfig::Save(const char* path) const {
     std::fprintf(fp, "overlay_mode=%u\n", static_cast<unsigned>(overlay_mode));
     std::fprintf(fp, "overlay_pos=%u\n", static_cast<unsigned>(overlay_pos));
     std::fprintf(fp, "overlay_opacity_pct=%u\n", overlay_opacity_pct);
-    std::fprintf(fp, "overlay_theme=%s\n", overlay_theme == OverlayTheme::Sol ? "sol" : "jardin");
+    std::fprintf(fp, "overlay_theme=%s\n", overlay_theme == OverlayTheme::Sol ? "sol"
+                                          : overlay_theme == OverlayTheme::Cristal ? "cristal" : "jardin");
     std::fprintf(fp, "overlay_size_pct=%u\n", overlay_size_pct);
     std::fprintf(fp, "\n[Graphics]\n");
     std::fprintf(fp, "vsync_locked_60=%u\n", vsync_locked_60 ? 1u : 0u);

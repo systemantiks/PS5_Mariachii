@@ -852,7 +852,7 @@ void MenuPainter::Row(float x, float cy, float w, int i, const char* title, Glyp
     const bool slider = (m.page_ == Page::Audio && (i == 2 || i == 4)) ||
                         (m.page_ == Page::Overlay && (i == 2 || i == 5));
     const bool overlay_theme = m.page_ == Page::Overlay && i == 4;
-    const float spare = overlay_theme ? 478.f : slider ? 516.f : std::max(215.f, 149.f + r.MeasureText(value.c_str(), 20, focus));
+    const float spare = overlay_theme ? 661.f : slider ? 516.f : std::max(215.f, 149.f + r.MeasureText(value.c_str(), 20, focus));
     Text(x + 74, cy, title, 22, fg, focus, Left, w - spare);
     if (overlay_theme) {
         DrawOverlayThemes(r, c.overlay_theme, x + w - 19, cy);
