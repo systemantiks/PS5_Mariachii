@@ -800,6 +800,13 @@ int RunStage1SelfTest() {
     return 0;
 }
 
+static void SetTier0Policy(uint32_t fast, uint32_t min_kib) {
+    std::string err;
+    (void)hot::GlobalHotConfig().StageTransaction(
+        {{"pso_tier0_fast", fast ? "1" : "0"}, {"pso_tier0_min_kib", std::to_string(min_kib)}}, &err);
+    (void)hot::GlobalHotConfig().CommitAtFrameBoundary(0ull);
+}
+
 bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec) {
     // Regression guard: concurrent RunParallelExact vs TryRunParallelForExact never hijacks workers.
     {
@@ -863,22 +870,14 @@ bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec) {
 
     auto& cache = rec.TestPipelineCache();
     rec.SetBgAsyncAcoEnabled(true);
-    // Explicitly enable pso_tier0_fast for this unit test and restore previous value on exit.
-    const uint32_t prev_tier0 = HOT_PARAM(pso_tier0_fast);
-    {
-        std::string err;
-        (void)hot::GlobalHotConfig().StageTransaction({{"pso_tier0_fast", "1"}}, &err);
-        (void)hot::GlobalHotConfig().CommitAtFrameBoundary(0ull);
-    }
+    // Explicitly enable pso_tier0_fast for this unit test and restore the previous policy on exit.
     struct RestoreTier0Guard {
-        uint32_t prev;
-        ~RestoreTier0Guard() {
-            std::string err;
-            (void)hot::GlobalHotConfig().StageTransaction({{"pso_tier0_fast", prev ? "1" : "0"}}, &err);
-            (void)hot::GlobalHotConfig().CommitAtFrameBoundary(0ull);
-        }
-    } restore_tier0_guard{prev_tier0};
-    const uint64_t t0_before = shader::GlobalPsoTelemetry().tier0_aco_n.load(std::memory_order_relaxed);
+        uint32_t fast, min_kib;
+        ~RestoreTier0Guard() { SetTier0Policy(fast, min_kib); }
+    } restore_tier0_guard{HOT_PARAM(pso_tier0_fast), HOT_PARAM(pso_tier0_min_kib)};
+    SetTier0Policy(1u, 0u);
+    const auto& tier0_count = shader::GlobalPsoTelemetry().tier0_aco_n;
+    const uint64_t t0_before = tier0_count.load(std::memory_order_relaxed);
     const uint64_t t1_before = shader::GlobalPsoTelemetry().tier1_upgrade_n.load(std::memory_order_relaxed);
     // Salt the float constant mantissa per run so driver disk caches (e.g. NVIDIA GLCache) cannot
     // turn this cold Tier-0 -> Tier-1 test into a warm hit on repeat runs.
@@ -886,7 +885,9 @@ bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec) {
     // Drive both a single worker and a batch larger than the early queue (kMaxBgAcoThreads * 4).
     // Also exercises Strategy 3 Tier-0 fast ACO -> Tier-1 background upgrade + safe epoch retirement.
     constexpr uint32_t kEarlyLimit = 16u; // kMaxBgAcoThreads (4) * 4
-    for (uint32_t n : {1u, kEarlyLimit + 4u}) {
+    enum class Tier0 { Unchecked, None, Used };
+    const auto run_batch = [&](uint32_t n, uint64_t epoch, Tier0 expected) -> bool {
+        const uint64_t t0_start = tier0_count.load(std::memory_order_relaxed);
         std::vector<uint32_t> ids;
         for (uint32_t i = 0; i < n; ++i) {
             shader::Switch2GraphicsSpirvPair pair{};
@@ -921,6 +922,14 @@ bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec) {
         rec.FinalizePendingPipelines();
         if (rec.BgAcoPendingCount() || cache.HasPendingAco()) return false;
         for (uint32_t id : ids) if (!rec.FindPipelineById(id)->pipeline) return false;
+        // Every Tier-0 build finishes inside the join, so the count is settled here. Below the
+        // floor a build is optimised from the start and has nothing left to upgrade.
+        const bool used_tier0 = tier0_count.load(std::memory_order_relaxed) != t0_start;
+        if (expected == Tier0::Used && !used_tier0) return false;
+        if (expected == Tier0::None) {
+            if (used_tier0) return false;
+            for (uint32_t id : ids) if (rec.FindPipelineById(id)->is_tier0) return false;
+        }
         // Give background Tier-1 upgrade workers a short window to promote Tier-0 -> Tier-1 and reap safely.
         for (int w = 0; w < 200; ++w) {
             rec.DrainCompletedBgAco();
@@ -931,18 +940,36 @@ bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec) {
             if (!any_t0) break;
             usleep(5000);
         }
-        cache.AdvanceRetireEpoch(1000ull + n);
+        cache.AdvanceRetireEpoch(epoch);
         for (uint32_t id : ids) {
             const auto* fp = rec.FindPipelineById(id);
             if (!fp || !fp->pipeline || fp->is_tier0) return false;
         }
+        return true;
+    };
+    for (uint32_t n : {1u, kEarlyLimit + 4u}) {
+        if (!run_batch(n, 1000ull + n, Tier0::Unchecked)) return false;
     }
-    const uint64_t t0_after = shader::GlobalPsoTelemetry().tier0_aco_n.load(std::memory_order_relaxed);
+    const uint64_t t0_after = tier0_count.load(std::memory_order_relaxed);
     const uint64_t t1_after = shader::GlobalPsoTelemetry().tier1_upgrade_n.load(std::memory_order_relaxed);
     if (t0_after <= t0_before || t1_after <= t1_before) {
         std::fprintf(stderr, "vk-self-test FAIL: expected Tier-0 -> Tier-1 upgrades (t0=%llu t1=%llu)\n",
                      static_cast<unsigned long long>(t0_after - t0_before),
                      static_cast<unsigned long long>(t1_after - t1_before));
+        return false;
+    }
+    // pso_tier0_min_kib: the largest stage of these builds is the 1,756 B vertex shader, so a
+    // 2 KiB floor compiles them optimised once and a 1 KiB floor still starts them at Tier 0.
+    static_assert(sizeof(gpu::kTestVertSpv) >= 1024u && sizeof(gpu::kTestVertSpv) < 2048u &&
+                  sizeof(gpu::kTestFragSpv) < sizeof(gpu::kTestVertSpv));
+    SetTier0Policy(1u, 2u);
+    if (!run_batch(2u, 1102ull, Tier0::None)) {
+        std::fprintf(stderr, "vk-self-test FAIL: build below pso_tier0_min_kib was not compiled optimised once\n");
+        return false;
+    }
+    SetTier0Policy(1u, 1u);
+    if (!run_batch(3u, 1103ull, Tier0::Used)) {
+        std::fprintf(stderr, "vk-self-test FAIL: build at pso_tier0_min_kib did not start at Tier 0\n");
         return false;
     }
     return true;

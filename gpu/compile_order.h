@@ -66,6 +66,28 @@ inline size_t AcoWorkWords(const shader::PipelineCache::PendingAcoJob& j) {
     return g.vs_spirv.size() + g.tcs_spirv.size() + g.tes_spirv.size() + g.gs_spirv.size() + g.fs_spirv.size();
 }
 
+// One stage compiles on one worker however many are free, so the largest
+// stage bounds how long a required join holds the frame.
+inline size_t AcoLargestStageWords(const shader::PipelineCache::PendingAcoJob& j) {
+    using Kind = shader::PipelineCache::PendingAcoKind;
+    if (j.kind == Kind::Compute) return j.cs_out.spirv.size();
+    if (j.kind == Kind::Mesh) {
+        const auto& m = j.mesh_bundle;
+        return std::max({m.mesh_cs_spirv.size(), m.task_cs_spirv.size(), m.dist_cs_spirv.size(),
+                         m.emul_vs_spirv.size(), m.fs_spirv.size()});
+    }
+    const auto& g = j.gfx_pair;
+    return std::max({g.vs_spirv.size(), g.tcs_spirv.size(), g.tes_spirv.size(), g.gs_spirv.size(),
+                     g.fs_spirv.size()});
+}
+
+// An unoptimised first build is compiled again in the background and stays
+// out of the persistent cache until then. Below the floor the optimised
+// build is already cheap, so compile it once.
+constexpr bool Tier0Worthwhile(size_t largest_stage_words, uint32_t min_kib) {
+    return largest_stage_words * sizeof(uint32_t) >= (static_cast<size_t>(min_kib) << 10);
+}
+
 inline void SortAcoJobs(std::vector<shader::PipelineCache::PendingAcoJob>& jobs) {
     OrderCompileBatch(jobs, [](const auto& a, const auto& b) { return AcoWorkWords(a) > AcoWorkWords(b); });
 }

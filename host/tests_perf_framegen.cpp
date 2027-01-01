@@ -545,6 +545,29 @@ void TestWave4And5PerformanceInvariants() {
         CHECK(gpu::SeparateCompilerPeak(160, 3000 * mib, 1200 * mib), "cold load peak");
         CHECK(gpu::SeparateCompilerPeak(2, 512 * mib, mib), "fragmented image pool");
         CHECK(gpu::SeparateCompilerPeak(1, 300 * mib, 180 * mib), "low reserve");
+        CHECK(gpu::Tier0Worthwhile(0, 0) && gpu::Tier0Worthwhile(1, 0), "No floor admits every cold build");
+        CHECK(!gpu::Tier0Worthwhile(16383, 64) && gpu::Tier0Worthwhile(16384, 64),
+              "Tier-0 floor counts SPIR-V bytes of the largest stage");
+        {
+            Job gfx{};
+            gfx.kind = Kind::Graphics;
+            gfx.gfx_pair.vs_spirv.resize(300);
+            gfx.gfx_pair.fs_spirv.resize(5000);
+            gfx.gfx_pair.gs_spirv.resize(40);
+            Job cs{};
+            cs.kind = Kind::Compute;
+            cs.cs_out.uses_hmma = true;
+            cs.cs_out.spirv.resize(700);
+            Job mesh{};
+            mesh.kind = Kind::Mesh;
+            mesh.mesh_bundle.mesh_cs_spirv.resize(900);
+            mesh.mesh_bundle.emul_vs_spirv.resize(120);
+            mesh.mesh_bundle.fs_spirv.resize(800);
+            CHECK(gpu::AcoLargestStageWords(gfx) == 5000 && gpu::AcoWorkWords(gfx) == 5340 &&
+                  gpu::AcoLargestStageWords(cs) == 700 && gpu::AcoLargestStageWords(mesh) == 900 &&
+                  gpu::AcoLargestStageWords(Job{}) == 0,
+                  "Largest stage is one stage, not the build total");
+        }
         auto& early = queue.EarlyAcoQueue();
         const auto* base = early.data();
         gpu::SortAcoJobs(early);

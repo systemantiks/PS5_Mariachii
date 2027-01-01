@@ -428,10 +428,11 @@ bool TestValidationAndConfigTelemetry(const std::vector<uint8_t>& valid_obj) {
     CHECK(!cfg.StageTransaction({{"readback_event", "2"}}, &cerr));
     CHECK(!cfg.StageTransaction({{"readback_preempt", "2"}}, &cerr));
     CHECK(!cfg.StageTransaction({{"readback_hash_min_kib", "4097"}}, &cerr));
+    CHECK(!cfg.StageTransaction({{"pso_tier0_min_kib", "4097"}}, &cerr));
     CHECK(cfg.StageTransaction({{"stage2_chunk_draws", "128"}, {"pacing_headroom_us", "-500"},
                                 {"readback_event", "0"}, {"readback_parallel", "0"},
                                 {"readback_preempt", "0"}, {"readback_hash_min_kib", "64"},
-                                {"pace_target_fps", "120"}}, &cerr));
+                                {"pace_target_fps", "120"}, {"pso_tier0_min_kib", "48"}}, &cerr));
     bool aff = false;
     CHECK(cfg.CommitAtFrameBoundary(50u, &aff));
     const HotConfig snap = cfg.ActiveSnapshot();
@@ -442,6 +443,8 @@ bool TestValidationAndConfigTelemetry(const std::vector<uint8_t>& valid_obj) {
     CHECK(!snap.readback_preempt && kDefaultHotConfig.readback_preempt);
     CHECK(snap.pso_zero_omission);
     CHECK(HotConfigManager::IsKnownKey("pso_tier0_fast") && snap.pso_tier0_fast == 0u);
+    CHECK(HotConfigManager::IsKnownKey("pso_tier0_min_kib") && kDefaultHotConfig.pso_tier0_min_kib == 0u &&
+          snap.pso_tier0_min_kib == 48u);
 
     cfg.RecordAffinityApplied();
     cfg.RecordJitInvalidate(2u, 77ull, 4096ull);
@@ -479,6 +482,7 @@ bool TestValidationAndConfigTelemetry(const std::vector<uint8_t>& valid_obj) {
     CHECK(cjson.find("\"sim_dm_ballast_mib\":") != std::string::npos);
     CHECK(cjson.find("\"sim_gpu_scale_pct\":") != std::string::npos);
     CHECK(cjson.find("\"pace_target_fps\":120") != std::string::npos);
+    CHECK(cjson.find("\"pso_tier0_min_kib\":48,") != std::string::npos);
     CHECK(cjson.find("\"sim_dm_ballast_actual_mib\":2048") != std::string::npos);
     CHECK(cjson.find("\"sim_gpu_ballast_target_us\":500}}") != std::string::npos);
 

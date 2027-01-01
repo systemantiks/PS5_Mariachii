@@ -922,11 +922,13 @@ void ParallelRecorder::BeginPendingPipelineBuilds() {
     auto& jobs = pipe_cache_.EarlyAcoQueue();
     SortAcoJobs(jobs);
     const bool use_tier0 = bg_aco_enabled_ && bg_aco_workers_running_ && (HOT_PARAM(pso_tier0_fast) != 0u);
+    const uint32_t tier0_min_kib = HOT_PARAM(pso_tier0_min_kib);
     size_t sent = 0;
     pthread_mutex_lock(&bg_aco_mtx_);
     if (!bg_aco_stop_) {
         while (sent < jobs.size() && bg_aco_outstanding_ < limit) {
-            jobs[sent].allow_tier0 = use_tier0;
+            jobs[sent].allow_tier0 =
+                use_tier0 && Tier0Worthwhile(AcoLargestStageWords(jobs[sent]), tier0_min_kib);
             bg_aco_jobs_.push_back(std::move(jobs[sent++]));
             ++bg_aco_outstanding_;
         }
@@ -1150,7 +1152,9 @@ void ParallelRecorder::FinishRequiredBuilds() {
     // so parallel CCX-1 workers finish smaller shaders concurrently without a tail stall.
     SortAcoJobs(jobs);
     const bool use_tier0 = bg_aco_enabled_ && bg_aco_workers_running_ && (HOT_PARAM(pso_tier0_fast) != 0u);
-    for (auto& j : jobs) j.allow_tier0 = use_tier0;
+    const uint32_t tier0_min_kib = HOT_PARAM(pso_tier0_min_kib);
+    for (auto& j : jobs)
+        j.allow_tier0 = use_tier0 && Tier0Worthwhile(AcoLargestStageWords(j), tier0_min_kib);
     uint32_t max_w = kMaxWorkers;
 #ifndef MARIACHII_HOST_BUILD
     uint64_t free_dm = 0, largest = 0;
