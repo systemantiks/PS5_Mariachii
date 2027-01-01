@@ -511,7 +511,7 @@ void IpcHle::Init(uint8_t* fastmem_base, platform::VideoOut* video_out,
                 return self->guest_mem_->ReadFastmemSnapshotNoUnpack(
                     self->fastmem_base_ + cpu_va, bytes, static_cast<uint8_t*>(dst), bytes);
             },
-            this);
+            this, /*worker_safe=*/true);
     }
     if (stage1_ != nullptr) {
         stage1_->SetGpuTlbEpochPtr(&gpu_tlb_epoch_);

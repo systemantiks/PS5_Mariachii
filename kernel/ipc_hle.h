@@ -531,6 +531,8 @@ private:
     size_t CompactGpuMapsImpl(const GpuVaMap* extra_unmap);
     const GpuVaMap* FindGpuMapLockFree(uint64_t gpu_va) const;
     GpuVaMap MakeGpuTlbEntry(const GpuVaMap* m, uint64_t gpu_va) const;
+    template<size_t N>
+    GpuTlbEntry LookupGpuTlb(uint64_t gpu_va, GpuTlbEntry (&cache)[N]) const;
     uint64_t TranslateGpuVa(uint64_t gpu_va) const;
     uint64_t TranslateGpuVaMapped(uint64_t gpu_va) const;
     uint64_t TranslateGpuVaLockFree(uint64_t gpu_va) const;

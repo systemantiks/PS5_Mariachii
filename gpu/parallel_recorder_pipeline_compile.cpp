@@ -769,6 +769,9 @@ uint32_t ParallelRecorder::InvalidateShaderByVa(uint64_t gpu_va, uint32_t* out_g
 }
 
 namespace {
+// Only fully retranslated, contiguous stamps can use the guest's 64 KiB
+// backing units. Recording and fragmented mappings always walk 4 KiB pages.
+template<bool VerifiedContiguous = false>
 static uint64_t HashShaderCodeAtVa(const uint8_t* fastmem_base, uint64_t gpu_va, uint64_t first_cpu_va,
                                    ParallelRecorder::TranslateVaFn translate_va, void* user,
                                    uint32_t max_bytes, uint32_t* out_bytes,
@@ -783,14 +786,15 @@ static uint64_t HashShaderCodeAtVa(const uint8_t* fastmem_base, uint64_t gpu_va,
     }
     uint64_t h = 0xCBF29CE484222325ull;
     uint32_t done = 0u;
-    uint8_t page_buf[4096];
+    constexpr uint32_t step = VerifiedContiguous ? 65536u : 4096u;
+    uint8_t page_buf[step];
     while (done < max_bytes) {
         const uint64_t gva = gpu_va + done;
-        const uint64_t cva = (done == 0u) ? first_cpu_va
-                                          : (translate_va ? translate_va(gva, user) : 0ull);
+        const uint64_t cva = VerifiedContiguous ? first_cpu_va + done :
+                             done == 0u ? first_cpu_va : (translate_va ? translate_va(gva, user) : 0ull);
         if (cva < 0x100000ull || cva >= 0x4000000000ull) break;
         if (out_cpu_contiguous && cva != first_cpu_va + done) *out_cpu_contiguous = false;
-        const uint32_t pg_rem = static_cast<uint32_t>(0x1000ull - (cva & 0xFFFull));
+        const uint32_t pg_rem = step - static_cast<uint32_t>(cva & (step - 1u));
         const uint32_t chunk = std::min(max_bytes - done, pg_rem);
         if (out_cpu_chunks) {
             out_cpu_chunks->emplace_back(cva & ~0xFFFull, (cva + chunk + 0xFFFull) & ~0xFFFull);
@@ -814,7 +818,7 @@ static uint64_t HashShaderCodeAtVa(const uint8_t* fastmem_base, uint64_t gpu_va,
             ++i;
         }
         done += chunk;
-        if (!translate_va) break;
+        if (!VerifiedContiguous && !translate_va) break;
     }
     h ^= static_cast<uint64_t>(done) * 0x9E3779B97F4A7C15ull;
     h ^= h >> 33;
@@ -880,6 +884,39 @@ uint32_t ParallelRecorder::VerifyCachedShaders(const uint8_t* fastmem_base, Tran
     }
     if (!range_dirty && !any_span_dirty) return 0u;
     std::vector<uint64_t> changed;
+    // The renderer alone translates addresses and mutates the cache. Workers
+    // read disjoint jobs and join before any stamp can be evicted.
+    struct Batch {
+        const uint8_t* base;
+        SafeReadGuestCpuFn read;
+        void* user;
+        const ShaderCodeStamp* stamps[256];
+        bool mismatch[256];
+    } batch;
+    batch.base = fastmem_base;
+    batch.read = safe_read_guest_cpu_;
+    batch.user = safe_read_guest_cpu_user_;
+    uint32_t pending = 0;
+    auto flush = [&] {
+        if (!pending) return;
+        auto verify = [](uint32_t begin, uint32_t end, uint32_t, void* data) {
+            auto& b = *static_cast<Batch*>(data);
+            for (uint32_t i = begin; i < end; ++i) {
+                const auto& st = *b.stamps[i];
+                uint32_t hashed = 0;
+                const auto hash = HashShaderCodeAtVa<true>(b.base, st.gpu_va, st.cpu_va, nullptr, nullptr,
+                    st.bytes, &hashed, nullptr, nullptr, b.read, b.user);
+                b.mismatch[i] = hashed != st.bytes || hash != st.hash;
+            }
+        };
+        // Do not join in-flight constant snapshots for single-threaded batches.
+        if (pending < 16u) verify(0, pending, 0, &batch);
+        else RunParallelFor(pending, verify, &batch);
+        for (uint32_t i = 0; i < pending; ++i) {
+            if (batch.mismatch[i]) changed.push_back(batch.stamps[i]->gpu_va);
+        }
+        pending = 0;
+    };
     for (const auto& kv : shader_code_stamps_) {
         const auto& st = kv.second;
         if (!range_dirty && HasDirtyPageTracking() && st.cpu_contiguous &&
@@ -893,15 +930,22 @@ uint32_t ParallelRecorder::VerifyCachedShaders(const uint8_t* fastmem_base, Tran
         }
         constexpr uint64_t page_size = 4096;
         constexpr uint64_t page_mask = page_size - 1;
-        if (mapping_only && st.cpu_contiguous && ((st.gpu_va ^ st.cpu_va) & page_mask) == 0 &&
-            !IsDirtyPageRange(st.cpu_va, st.bytes)) {
+        // The page hash mixes 8-byte words. Joining pages preserves their
+        // grouping only when the start is word aligned.
+        const bool can_batch = shader_reader_worker_safe_ && translate_va && !(st.cpu_va & 7u);
+        const bool clean = mapping_only && st.cpu_contiguous && !IsDirtyPageRange(st.cpu_va, st.bytes);
+        if ((clean || can_batch) && st.cpu_contiguous && ((st.gpu_va ^ st.cpu_va) & page_mask) == 0) {
             // The first page matched above. Check every subsequent page,
             // including an interior remap between two unchanged endpoints.
-            for (uint64_t off = page_size - (st.gpu_va & page_mask); off < st.bytes; off += page_size) {
-                if (translate_va(st.gpu_va + off, user) != st.cpu_va + off) {
-                    changed.push_back(st.gpu_va);
-                    break;
-                }
+            uint64_t off = page_size - (st.gpu_va & page_mask);
+            for (; off < st.bytes; off += page_size) {
+                if (translate_va(st.gpu_va + off, user) != st.cpu_va + off) break;
+            }
+            if (off < st.bytes) {
+                changed.push_back(st.gpu_va);
+            } else if (!clean) {
+                batch.stamps[pending++] = &st;
+                if (pending == std::size(batch.stamps)) flush();
             }
             continue;
         }
@@ -915,6 +959,7 @@ uint32_t ParallelRecorder::VerifyCachedShaders(const uint8_t* fastmem_base, Tran
             changed.push_back(st.gpu_va);
         }
     }
+    flush();
     uint32_t total_evicted = 0u;
     uint32_t total_gfx_evicted = 0u;
     for (uint64_t gva : changed) {

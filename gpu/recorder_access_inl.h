@@ -18,9 +18,10 @@ inline void ParallelRecorder::SetPendingVbAssign(VbAssignRangeFn fn, void* user)
     pending_vb_assign_user_ = user;
 }
 
-inline void ParallelRecorder::SetSafeReadGuestCpu(SafeReadGuestCpuFn fn, void* user) {
+inline void ParallelRecorder::SetSafeReadGuestCpu(SafeReadGuestCpuFn fn, void* user, bool worker_safe) {
     safe_read_guest_cpu_ = fn;
     safe_read_guest_cpu_user_ = user;
+    shader_reader_worker_safe_ = worker_safe && fn;
 }
 
 inline void ParallelRecorder::GwBloomInsert(uint64_t bloom[kRecGwBloomWords], uint64_t va) {

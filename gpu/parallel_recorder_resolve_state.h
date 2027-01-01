@@ -127,6 +127,7 @@ struct ParallelRecorder::ResolveFrameState {
         uint64_t t_tex_rt{};
         uint64_t t_tex_cb_col{};
         uint64_t t_tex_cbuf{};
+        uint64_t compute_verify_ns{};
         uint64_t t_tex_comp{};
         uint64_t t_after_cjoin{};
         uint64_t upload_compile_ns{};

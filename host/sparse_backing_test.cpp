@@ -3,6 +3,7 @@
 
 #include "gpu/ubo_ring.h"
 #include "gpu/depth_reservation.h"
+#include "platform/ps5/log.h"
 
 #include <ps5platform/kernel.h>
 #include <ps5platform/memory.h>
@@ -27,7 +28,7 @@ struct Queue {
     size_t alignment = bind_unit;
     size_t capacity = 4 * chunk;
     std::array<VkDeviceMemory, 4 * chunk / bind_unit> mapped{};
-    bool complete = false, fail = false;
+    bool complete = false, fail = false, fail_alloc = false;
     static Queue& From(VkDevice dev) { return *reinterpret_cast<Queue*>(dev); }
 
     void Install(gpu::VkContext& ctx) {
@@ -72,6 +73,7 @@ struct Queue {
         ctx.GetFenceStatus = [](VkDevice d, VkFence) { return From(d).complete ? VK_SUCCESS : VK_NOT_READY; };
         ctx.driver_allocate = [](VkDevice d, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*,
                                  VkDeviceMemory* out) {
+            if (From(d).fail_alloc) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
             *out = reinterpret_cast<VkDeviceMemory>(++From(d).handle);
             return VK_SUCCESS;
         };
@@ -217,6 +219,42 @@ void DepthAfterUnbind(size_t capacity) {
     CHECK(ps5_memory_query(&ms) && ms.free_bytes == capacity && ms.largest_bytes == capacity);
 }
 
+void FragmentedMeshReserve() {
+    constexpr size_t capacity = 11072 * MiB;
+    mariachii_host_set_dm_pool_bytes(capacity);
+    Queue queue;
+    gpu::VkContext ctx;
+    queue.Install(ctx);
+    gpu::DeviceBumpBuffer ring;
+    CHECK(ring.Init(&ctx, queue.capacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, true));
+    ring.SetCurrentFrame(2);
+    unsigned waits = 0;
+    platform::RegisterExternalDmReclaimHook([](size_t, size_t, void* user) {
+        ++*static_cast<unsigned*>(user);
+        return false;
+    }, &waits);
+    // Successful sparse allocations must not wait for an unrelated larger extent.
+    platform::UpdateCachedDmStats(capacity, 1548 * MiB, 9 * MiB);
+    CHECK(ring.EnsureRangeCommitted(0, chunk));
+    CHECK(waits == 0 && queue.binds == 1);
+    // A real allocation failure in the same frame still gets its retry.
+    queue.fail_alloc = true;
+    CHECK(!ring.EnsureRangeCommitted(chunk, chunk));
+    CHECK(waits == 1 && ring.ResidentPrefixBytes() == chunk);
+    queue.fail_alloc = false;
+    platform::UpdateCachedDmStats(capacity, 1548 * MiB, 3 * MiB);
+    CHECK(!ring.EnsureRangeCommitted(chunk, chunk));
+    platform::UpdateCachedDmStats(capacity, 180 * MiB, 64 * MiB);
+    CHECK(!ring.EnsureRangeCommitted(chunk, chunk));
+    CHECK(queue.binds == 1 && ctx.dm_live == chunk);
+    platform::UpdateCachedDmStats(capacity, 1548 * MiB, 9 * MiB);
+    CHECK(ring.EnsureRangeCommitted(chunk, chunk));
+    CHECK(waits == 1 && ring.ResidentPrefixBytes() == 2 * chunk);
+    platform::RegisterExternalDmReclaimHook(nullptr, nullptr);
+    ring.Shutdown();
+    CHECK(!ctx.dm_live && ctx.dm_extents.empty());
+}
+
 void Exercise(size_t capacity, size_t hole) {
     mariachii_host_set_dm_pool_bytes(capacity);
     int64_t base = -1;
@@ -308,4 +346,5 @@ int main() {
         Exercise(cap, MiB / 4);
         Exercise(cap, MiB / 16);
     }
+    FragmentedMeshReserve();
 }

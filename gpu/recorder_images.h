@@ -42,7 +42,7 @@ protected:
     struct ResolveTiming {
         uint64_t constants, compute, parallel, serial, relocation, snapshot, moved;
         uint32_t serial_draws, view_draws, view_requests, view_fallbacks;
-        uint64_t upload_compile_ns;
+        uint64_t upload_compile_ns, compute_verify_ns;
     };
     struct StorageTiming {
         uint64_t rebuilds{}, rebuild_ns{}, inserts{}, shifted_bytes{}, insert_ns{};

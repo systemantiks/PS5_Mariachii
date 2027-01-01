@@ -43,7 +43,8 @@ void ParallelRecorder::CompleteDrawSnapshot(ResolveFrameState& frame, uint64_t t
 
     resolve_timing_ = {stats.const_join_ns, stats.t_tex_comp - stats.t_tex_cbuf, stats.t_tex_par - stats.t_tex_psync,
                        stats.t_tex_ser - stats.t_tex_par, stats.t_reloc - stats.t_tex_ser, TexProfNowNs() - t_snap, moved,
-                       stats.serial_draws, stats.view_draws, stats.view_requests, stats.view_fallbacks, stats.upload_compile_ns};
+                       stats.serial_draws, stats.view_draws, stats.view_requests, stats.view_fallbacks,
+                       stats.upload_compile_ns, stats.compute_verify_ns};
     storage_timing_.persistent = gpu_written_ssbo_indices_.size();
     storage_timing_.active = gpu_written_ranges_.size();
     // ScrubRetiredDirtyRingTable() is deferred to right after vkQueueSubmit in RenderFrameParallel

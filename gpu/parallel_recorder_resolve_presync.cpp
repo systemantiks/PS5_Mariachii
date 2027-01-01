@@ -440,6 +440,7 @@ void ParallelRecorder::PreSyncDrawResources(ResolveFrameState& frame) {
     stats.t_tex_cbuf = TexProfNowNs();
     if (has_computes) {
         (void)VerifyCachedShaders(fastmem_base, translate_va, user, false);
+        stats.compute_verify_ns = TexProfNowNs() - stats.t_tex_cbuf;
         ResolveComputeDispatches(fastmem_base, *computes, translate_va, user, &cb_open, translate_span,
                                  /*defer_gw_sync=*/(ctx_->CmdUpdateBuffer != nullptr), translate_span_ts,
                                  gpu_copies, &passes);

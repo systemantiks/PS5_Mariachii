@@ -385,8 +385,10 @@ void IpcHle::RenderSealedFrame() {
             return static_cast<IpcHle*>(u)->TranslateGpuVaMapped(gva);
         };
         uint32_t gfx_shaders_evicted = 0u;
+        const uint64_t verify_begin = platform::NowNs();
         (void)recorder_->VerifyCachedShaders(fastmem_base_, translate_verify_cb, this,
                                              frame.shader_cache_invalidated, &gfx_shaders_evicted);
+        timeline::Set(pres_num, timeline::ShaderVerifyNs, platform::NowNs() - verify_begin);
         const bool shaders_evicted = (gfx_shaders_evicted > 0u);
         if (shaders_evicted) {
             std::memset(s_pipe_l1, 0, sizeof(s_pipe_l1));
@@ -1928,6 +1930,7 @@ void IpcHle::RenderSealedFrame() {
             const auto rt = recorder_->LastResolveTiming();
             timeline::Set(pres_num, timeline::ConstantJoinNs, rt.constants);
             timeline::Set(pres_num, timeline::ComputeResolveNs, rt.compute);
+            timeline::Set(pres_num, timeline::ComputeShaderVerifyNs, rt.compute_verify_ns);
             timeline::Set(pres_num, timeline::GeometryAndBindingsNs, rt.parallel);
             timeline::Set(pres_num, timeline::SerialBindingsNs, rt.serial);
             timeline::Set(pres_num, timeline::SerialDraws, rt.serial_draws);

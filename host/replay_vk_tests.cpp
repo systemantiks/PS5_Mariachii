@@ -71,6 +71,77 @@ static bool TestShaderRemap(gpu::ParallelRecorder& rec, uint8_t* memory) {
     return ok;
 }
 
+static bool TestShaderVerificationBatch(gpu::ParallelRecorder& rec, uint8_t* memory) {
+    constexpr uint64_t base = 0x4000000, unit = 65536, count = 32;
+    constexpr uint32_t exit_op[] = {0x0000794du, 0u, 0x03800000u, 0x000fea00u};
+    struct Source {
+        uint8_t* base;
+        uint64_t remap = 0, unreadable = 0;
+        std::atomic<uint32_t> reads{0};
+        std::atomic<uint64_t> bytes{0};
+    } src{memory};
+    auto translate = [](uint64_t va, void* user) -> uint64_t {
+        const auto& s = *static_cast<Source*>(user);
+        return va == s.remap ? va + count * unit : va;
+    };
+    auto read = [](uint64_t va, void* dst, size_t n, void* user) {
+        auto& s = *static_cast<Source*>(user);
+        s.reads.fetch_add(1, std::memory_order_relaxed);
+        s.bytes.fetch_add(n, std::memory_order_relaxed);
+        if (va <= s.unreadable && s.unreadable - va < n) return false;
+        std::memcpy(dst, s.base + va, n);
+        return true;
+    };
+    rec.SetSafeReadGuestCpu(read, &src);
+    auto code = [](uint64_t i) { return base + i * unit + 16; };
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint64_t va = code(i);
+        std::memset(memory + va, 0, unit);
+        std::memcpy(memory + va + unit - sizeof(exit_op), exit_op, sizeof(exit_op));
+        rec.RecordShaderCodeStamp(va, va, memory, translate, &src, true, false);
+    }
+    // Time identical work on both paths, but gate on bytes and call counts.
+    bool ok = true;
+    uint64_t timings[2][7]{};
+    for (int trial = 0; trial < 7; ++trial) {
+        for (int order = 0; order < 2; ++order) {
+            const bool batch = (trial + order) & 1;
+            rec.SetSafeReadGuestCpu(read, &src, batch);
+            src.reads = 0;
+            src.bytes = 0;
+            const auto begin = platform::NowNs();
+            rec.VerifyCachedShaders(memory, translate, &src, true);
+            timings[batch][trial] = platform::NowNs() - begin;
+            ok &= src.reads == (batch ? 2 : 17) * count && src.bytes == count * unit;
+        }
+    }
+    for (auto& times : timings) std::sort(std::begin(times), std::end(times));
+    std::printf("vk-self-test: verify 2 MiB median (us) serial=%.1f batch=%.1f\n",
+                timings[0][3] / 1000.0, timings[1][3] / 1000.0);
+    // A mapping event after the first check reaches the non-forced compute recheck.
+    rec.SetSafeReadGuestCpu(read, &src, /*worker_safe=*/true);
+    rec.SetGpuTlbEpoch(11);
+    src.reads = 0;
+    src.bytes = 0;
+    rec.VerifyCachedShaders(memory, translate, &src, false);
+    ok &= src.reads == 2 * count && src.bytes == count * unit;
+    // A dirty interior byte, an interior remap and a failed read are independent.
+    memory[code(2) + 12345] ^= 1;
+    src.remap = base + 11 * unit + 3 * 4096;
+    src.unreadable = code(29) + unit - 1;
+    rec.SetGpuTlbEpoch(12);
+    rec.VerifyCachedShaders(memory, translate, &src, true);
+    for (uint64_t i = 0; i < count; ++i) {
+        const bool keep = i != 2 && i != 11 && i != 29;
+        ok &= rec.OverlapsExactShaderSpan(code(i), code(i) + 16) == keep;
+    }
+    rec.InvalidateShaderByVa(UINT64_MAX);
+    rec.SetSafeReadGuestCpu(nullptr, nullptr);
+    rec.SetGpuTlbEpoch(0);
+    std::memset(memory + code(0), 0, count * unit);
+    return ok;
+}
+
 int RunVkMultiFrameSelfTest(bool force_sw, uint32_t serial_ns_limit) {
     const uint64_t t0 = platform::NowNs();
     if (force_sw) {
@@ -189,6 +260,10 @@ int RunVkMultiFrameSelfTest(bool force_sw, uint32_t serial_ns_limit) {
     int errs = 0;
     if (!TestShaderRemap(rec, fastmem)) {
         std::fprintf(stderr, "vk-self-test FAIL: shader page remap and dirty tracking\n");
+        ++errs;
+    }
+    if (!TestShaderVerificationBatch(rec, fastmem)) {
+        std::fprintf(stderr, "vk-self-test FAIL: batched shader verification\n");
         ++errs;
     }
     // Exercise the transition high-water mark plus deferred 64 KiB worker requests

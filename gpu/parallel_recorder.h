@@ -122,7 +122,8 @@ public:
 
     void SetCaptureReads(CaptureReads* reads) { capture_reads_ = reads; }
     using SafeReadGuestCpuFn = recorder::SafeReadGuestCpuFn;
-    void SetSafeReadGuestCpu(SafeReadGuestCpuFn fn, void* user);
+    // Only a worker-safe reader can take concurrent, 64 KiB-bounded shader snapshots.
+    void SetSafeReadGuestCpu(SafeReadGuestCpuFn fn, void* user, bool worker_safe = false);
     void CollectCaptureInputs(struct MframeCaptureInput& input);
     void SetOpenSourceDriver(bool v) { open_source_driver_ = v; }
     bool OpenSourceDriver() const { return open_source_driver_; }

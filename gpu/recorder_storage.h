@@ -720,6 +720,7 @@ protected:
     SkippedVertexStreams skipped_vbs_;
     SafeReadGuestCpuFn safe_read_guest_cpu_ = nullptr;
     void* safe_read_guest_cpu_user_ = nullptr;
+    bool shader_reader_worker_safe_ = false;
     uint64_t gpu_written_max_e_ = 0;
     uint64_t gpu_written_bloom_[kRecGwBloomWords]{};
     bool gpu_written_bloom_all_ = false;

@@ -55,7 +55,7 @@ namespace mariachii::timeline {
     X(SerialDraws) X(ViewPatchDraws) X(ViewRequests) X(ViewFallbacks) X(FlipWakeNs) \
     X(FlipStatus0) X(FlipStatus1) X(FlipStatus2) \
     X(StorageVersionsNs) X(StorageVersionWrites) X(StorageUntrackedWrites) \
-    X(SubmitSerial) X(BlitSourceSerial) X(FlushedDraws) X(FlushedNs)
+    X(SubmitSerial) X(BlitSourceSerial) X(FlushedDraws) X(FlushedNs) X(ShaderVerifyNs) X(ComputeShaderVerifyNs)
 
 #define MARIACHII_FIELD_ENUM(name) name,
 enum Field : size_t { MARIACHII_FRAME_COLUMNS(MARIACHII_FIELD_ENUM) FieldCount };

@@ -592,6 +592,9 @@ bool DeviceBumpBuffer::EnsureSparseRangeCommitted(size_t offset, size_t size) {
             } else {
                 low_largest = (dm_largest < (16ull << 20));
             }
+            // After a successful split-capable allocation the packer already
+            // monitors fragmentation. Waiting for a larger hole here can stall
+            // a bind for 600 ms and consume the retry for a real failure.
             if (low_free || low_largest) {
                 if (++pages.allocation_failures <= 8u) {
                     platform::Log("bump_buf: radv_reserve rollback need=%zu free_mib=%llu largest_mib=%llu "
@@ -604,13 +607,6 @@ bool DeviceBumpBuffer::EnsureSparseRangeCommitted(size_t offset, size_t size) {
                                   static_cast<unsigned long long>(cf));
                 }
                 rollback_fresh();
-            } else if (gpu_only_ && dm_largest < (16ull << 20) &&
-                       (pages.last_reclaim_cf == UINT64_MAX || cf < pages.last_reclaim_cf ||
-                        cf >= pages.last_reclaim_cf + 180ull)) {
-                // Keep committed mesh chunks resident so rendering stays intact, while nudging
-                // external defragmentation/reclaim on cooldown.
-                pages.last_reclaim_cf = cf;
-                (void)platform::RequestExternalDmReclaim(192ull << 20, 16ull << 20);
             }
         }
     }

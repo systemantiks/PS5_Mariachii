@@ -134,15 +134,24 @@ struct IpcHleGpuState {
     std::atomic<size_t> gpu_big_map_count_{0};
     std::atomic<bool> gpu_map_index_overflow_{false};
     size_t gpu_map_next_compact_ = kMaxGpuMaps - 64u;
-    mutable GpuVaMap gpu_tlb_[4096]{};
-    mutable GpuVaMap ipc_gpu_tlb_[512]{};
-    mutable uint64_t ipc_gpu_tlb_seen_epoch_ = 0;
+    // Cache just the clipped translation. A mapping change invalidates all
+    // lanes by generation without clearing thousands of entries per lane.
+    struct GpuTlbEntry {
+        uint64_t gpu_va, cpu_va, size, epoch;
+
+        uint64_t Translate(uint64_t va, uint64_t* contiguous) const {
+            const uint64_t offset = va - gpu_va;
+            if (contiguous) *contiguous = cpu_va ? size - offset : 0;
+            return cpu_va ? cpu_va + offset : 0;
+        }
+    };
+    alignas(64) mutable GpuTlbEntry gpu_tlb_[4096]{};
+    alignas(64) mutable GpuTlbEntry ipc_gpu_tlb_[512]{};
     // Completed-slot readback, vertex preflight and deferred binding
     // preflight must never share a writable translation cache.
     static constexpr uint32_t kPrefixLane = 4u;
     static constexpr uint32_t kConstantLane = 5u;
-    mutable GpuVaMap worker_tlb_[kConstantLane + 1][4096]{};
-    mutable uint64_t worker_tlb_epoch_[kConstantLane + 1]{};
+    alignas(64) mutable GpuTlbEntry worker_tlb_[kConstantLane + 1][4096]{};
     static constexpr size_t kSemRegionTableSize = 16384;
     static constexpr size_t kSemDirectTableSize = 2048;
     static constexpr uint64_t kSemRegionTombstone = 2ull;
@@ -399,7 +408,6 @@ struct IpcHleGpuState {
     uint64_t gpu_present_snapped_ = 0;
     uint64_t gpu_present_done_ = 0;
     std::atomic<uint64_t> gpu_tlb_epoch_{0};
-    mutable uint64_t gpu_tlb_seen_epoch_ = 0;
     pthread_mutex_t remap_inval_mtx_ = PTHREAD_MUTEX_INITIALIZER;
     std::vector<std::pair<uint64_t, uint64_t>> pending_remap_tex_invals_;
     std::vector<std::pair<uint64_t, uint64_t>> pending_host1x_cpu_invals_;

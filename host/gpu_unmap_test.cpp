@@ -7,6 +7,7 @@
 #include "kernel/microkernel.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -21,6 +22,20 @@ struct GpuUnmapTest {
         ipc.AddGpuMap({gpu_va, cpu_va, size, 1u, 0ull});
     }
     static uint64_t Translate(const IpcHle& ipc, uint64_t gpu_va) { return ipc.TranslateGpuVaLockFree(gpu_va); }
+    static bool CheckCaches(const IpcHle& ipc, uint64_t gva, uint64_t expected, uint64_t length) {
+        uint64_t span = UINT64_MAX, base = 0, end = 0, cpu = 0;
+        if (ipc.TranslateGpuVaMapped(gva) != expected ||
+            ipc.TranslateGpuVaSpan(gva, &span) != expected || span != length ||
+            ipc.TranslateGpuVaSpanIpc(gva, &span) != expected || span != length) return false;
+        const bool mapped = ipc.TranslateGpuVaFullSpanIpc(gva, &base, &end, &cpu);
+        if (mapped != (expected != 0) || (mapped && (cpu + gva - base != expected || end - gva != length)))
+            return false;
+        for (uint32_t lane = 0; lane <= IpcHle::kConstantLane; ++lane) {
+            span = UINT64_MAX;
+            if (ipc.TranslateGpuVaSpanTS(gva, &span, lane) != expected || span != length) return false;
+        }
+        return true;
+    }
 
     // Stand in for the GPU thread, so a test decides when a frame starts and ends.
     static void SetFrameRunning(IpcHle& ipc, bool running) {
@@ -74,6 +89,29 @@ int RunGpuUnmapSelfTest() {
         return 1;
     }
     auto& ipc = kern->Ipc();
+
+    // Warm every lane, then shorten a cached span, replace it and remove it.
+    constexpr uint64_t va = kGpu + 0x5000000, backing = kCpu + 64 * kUnit;
+    GpuUnmapTest::Map(ipc, va, backing, 4 * kUnit);
+    const auto start = std::chrono::steady_clock::now();
+    for (uint32_t i = 0; i < 256; ++i) {
+        ipc.NotifyCpuMemMetaChanged();
+        for (uint32_t j = 0; j < 64; ++j) {
+            const auto offset = j * kPage + 32;
+            ExpectVa("mapping epoch", GpuUnmapTest::CheckCaches(ipc, va + offset, backing + offset,
+                                                               4 * kUnit - offset), 1);
+        }
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    std::printf("gpu_unmap: 256 epochs across all translation caches in %.3f ms\n",
+                std::chrono::duration<double, std::milli>(elapsed).count());
+    GpuUnmapTest::Map(ipc, va + kUnit, backing + 5 * kUnit, kUnit);
+    ExpectVa("clipped span", GpuUnmapTest::CheckCaches(ipc, va, backing, kUnit), 1);
+    ExpectVa("replacement", GpuUnmapTest::CheckCaches(ipc, va + kUnit, backing + 5 * kUnit, kUnit), 1);
+    GpuUnmapTest::Map(ipc, va + kUnit, 0, kUnit);
+    ExpectVa("cached tombstone", GpuUnmapTest::CheckCaches(ipc, va + kUnit, 0, 0), 1);
+    GpuUnmapTest::Map(ipc, va + kUnit, backing + 6 * kUnit, kUnit);
+    ExpectVa("replace tombstone", GpuUnmapTest::CheckCaches(ipc, va + kUnit, backing + 6 * kUnit, kUnit), 1);
 
     // A 64 KiB unit given back in pieces that never cover it whole.
     GpuUnmapTest::Map(ipc, kGpu, kCpu, 2 * kUnit);

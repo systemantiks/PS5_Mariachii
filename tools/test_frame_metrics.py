@@ -86,6 +86,8 @@ int main() {
     Set(1, Draws, 42);
     Open(kCapacity + 2);
     Worker(kCapacity + 2, 3, 50, 99);
+    Set(kCapacity + 2, ShaderVerifyNs, 1'250'000);
+    Set(kCapacity + 2, ComputeShaderVerifyNs, 2'500'000);
     const auto data = Export();
     std::fwrite(data.data(), 1, data.size(), stdout);
 }
@@ -102,6 +104,10 @@ int main() {
         self.assertIsNone(rows[1]["Draws"])
         self.assertEqual(rows[1]["Worker3End"], 99)
         self.assertEqual(rows[1]["Worker3Begin"], 50)
+        self.assertEqual(fm.frame(*rows)["shader_verify_ms"], 1.25)
+        self.assertIsNone(fm.frame({}, present(1))["shader_verify_ms"])
+        self.assertEqual(fm.frame(*rows)["compute_shader_verify_ms"], 2.5)
+        self.assertIsNone(fm.frame({}, present(1))["compute_shader_verify_ms"])
 
     def test_invalid_format_or_range(self):
         data = encode([present(10), present(11)])

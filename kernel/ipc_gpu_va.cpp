@@ -650,23 +650,21 @@ void IpcHle::OnCpuMemoryUnmap(uint64_t cpu_va, uint64_t size) {
     if (!tombs.empty()) DrainGpuThread();
 }
 
+template<size_t N>
+inline IpcHle::GpuTlbEntry IpcHle::LookupGpuTlb(uint64_t gpu_va, GpuTlbEntry (&cache)[N]) const {
+    static_assert(N && (N & (N - 1u)) == 0);
+    const uint64_t epoch = gpu_tlb_epoch_.load(std::memory_order_acquire);
+    auto& t = cache[((gpu_va >> 16) ^ (gpu_va >> 28)) & (N - 1u)];
+    if (t.epoch == epoch && gpu_va >= t.gpu_va && gpu_va - t.gpu_va < t.size) return t;
+    const auto* map = FindGpuMapLockFree(gpu_va);
+    if (!map) return {};
+    const auto span = MakeGpuTlbEntry(map, gpu_va);
+    t = {span.gpu_va, span.cpu_va, span.size, epoch};
+    return t;
+}
+
 uint64_t IpcHle::TranslateGpuVaMapped(uint64_t gpu_va) const {
-    const uint64_t ep = gpu_tlb_epoch_.load(std::memory_order_acquire);
-    if (ep != gpu_tlb_seen_epoch_) {
-        std::fill(std::begin(gpu_tlb_), std::end(gpu_tlb_), GpuVaMap{});
-        gpu_tlb_seen_epoch_ = ep;
-    }
-    const size_t slot = static_cast<size_t>(((gpu_va >> 16) ^ (gpu_va >> 28)) & 4095u);
-    const auto& t = gpu_tlb_[slot];
-    if (t.size != 0 && gpu_va >= t.gpu_va && gpu_va < t.gpu_va + t.size) {
-        return (t.cpu_va != 0) ? (t.cpu_va + (gpu_va - t.gpu_va)) : 0ull;
-    }
-    if (const GpuVaMap* m = FindGpuMapLockFree(gpu_va)) {
-        const GpuVaMap e = MakeGpuTlbEntry(m, gpu_va);
-        gpu_tlb_[slot] = e;
-        return (e.cpu_va != 0) ? (e.cpu_va + (gpu_va - e.gpu_va)) : 0ull;
-    }
-    return 0;
+    return LookupGpuTlb(gpu_va, gpu_tlb_).Translate(gpu_va, nullptr);
 }
 
 uint64_t IpcHle::TranslateGpuVaLockFree(uint64_t gpu_va) const {
@@ -705,121 +703,25 @@ bool IpcHle::QueryGpuVaMapMeta(uint64_t gpu_va, gpu::GpuMapMeta* out_meta) const
 }
 
 uint64_t IpcHle::TranslateGpuVaSpan(uint64_t gpu_va, uint64_t* out_contig) const {
-    const uint64_t ep = gpu_tlb_epoch_.load(std::memory_order_acquire);
-    if (ep != gpu_tlb_seen_epoch_) {
-        std::fill(std::begin(gpu_tlb_), std::end(gpu_tlb_), GpuVaMap{});
-        gpu_tlb_seen_epoch_ = ep;
-    }
-    const size_t slot = static_cast<size_t>(((gpu_va >> 16) ^ (gpu_va >> 28)) & 4095u);
-    const auto& t = gpu_tlb_[slot];
-    if (t.size != 0 && gpu_va >= t.gpu_va && gpu_va < t.gpu_va + t.size) {
-        if (t.cpu_va == 0) {
-            if (out_contig) *out_contig = 0;
-            return 0;
-        }
-        if (out_contig) *out_contig = (t.gpu_va + t.size) - gpu_va;
-        return t.cpu_va + (gpu_va - t.gpu_va);
-    }
-    if (const GpuVaMap* m = FindGpuMapLockFree(gpu_va)) {
-        const GpuVaMap e = MakeGpuTlbEntry(m, gpu_va);
-        gpu_tlb_[slot] = e;
-        if (e.cpu_va == 0) {
-            if (out_contig) *out_contig = 0;
-            return 0;
-        }
-        if (out_contig) *out_contig = (e.gpu_va + e.size) - gpu_va;
-        return e.cpu_va + (gpu_va - e.gpu_va);
-    }
-    if (out_contig) *out_contig = 0;
-    return 0;
+    return LookupGpuTlb(gpu_va, gpu_tlb_).Translate(gpu_va, out_contig);
 }
 
 uint64_t IpcHle::TranslateGpuVaSpanIpc(uint64_t gpu_va, uint64_t* out_contig) const {
-    const uint64_t ep = gpu_tlb_epoch_.load(std::memory_order_acquire);
-    if (ep != ipc_gpu_tlb_seen_epoch_) {
-        std::fill(std::begin(ipc_gpu_tlb_), std::end(ipc_gpu_tlb_), GpuVaMap{});
-        ipc_gpu_tlb_seen_epoch_ = ep;
-    }
-    const size_t slot = static_cast<size_t>(((gpu_va >> 16) ^ (gpu_va >> 28)) & 511u);
-    const auto& t = ipc_gpu_tlb_[slot];
-    if (t.size != 0 && gpu_va >= t.gpu_va && gpu_va < t.gpu_va + t.size) {
-        if (t.cpu_va == 0) {
-            if (out_contig) *out_contig = 0;
-            return 0;
-        }
-        if (out_contig) *out_contig = (t.gpu_va + t.size) - gpu_va;
-        return t.cpu_va + (gpu_va - t.gpu_va);
-    }
-    if (const GpuVaMap* m = FindGpuMapLockFree(gpu_va)) {
-        const GpuVaMap e = MakeGpuTlbEntry(m, gpu_va);
-        ipc_gpu_tlb_[slot] = e;
-        if (e.cpu_va == 0) {
-            if (out_contig) *out_contig = 0;
-            return 0;
-        }
-        if (out_contig) *out_contig = (e.gpu_va + e.size) - gpu_va;
-        return e.cpu_va + (gpu_va - e.gpu_va);
-    }
-    if (out_contig) *out_contig = 0;
-    return 0;
+    return LookupGpuTlb(gpu_va, ipc_gpu_tlb_).Translate(gpu_va, out_contig);
 }
 
 bool IpcHle::TranslateGpuVaFullSpanIpc(uint64_t gpu_va, uint64_t* out_base, uint64_t* out_end, uint64_t* out_cva) const {
-    const uint64_t ep = gpu_tlb_epoch_.load(std::memory_order_acquire);
-    if (ep != ipc_gpu_tlb_seen_epoch_) {
-        std::fill(std::begin(ipc_gpu_tlb_), std::end(ipc_gpu_tlb_), GpuVaMap{});
-        ipc_gpu_tlb_seen_epoch_ = ep;
-    }
-    const size_t slot = static_cast<size_t>(((gpu_va >> 16) ^ (gpu_va >> 28)) & 511u);
-    const auto& t = ipc_gpu_tlb_[slot];
-    if (t.size != 0 && gpu_va >= t.gpu_va && gpu_va < t.gpu_va + t.size) {
-        if (t.cpu_va == 0) return false;
-        *out_base = t.gpu_va;
-        *out_end = t.gpu_va + t.size;
-        *out_cva = t.cpu_va;
-        return true;
-    }
-    if (const GpuVaMap* m = FindGpuMapLockFree(gpu_va)) {
-        const GpuVaMap e = MakeGpuTlbEntry(m, gpu_va);
-        ipc_gpu_tlb_[slot] = e;
-        if (e.cpu_va == 0) return false;
-        *out_base = e.gpu_va;
-        *out_end = e.gpu_va + e.size;
-        *out_cva = e.cpu_va;
-        return true;
-    }
-    return false;
+    const auto t = LookupGpuTlb(gpu_va, ipc_gpu_tlb_);
+    if (!t.cpu_va) return false;
+    *out_base = t.gpu_va;
+    *out_end = t.gpu_va + t.size;
+    *out_cva = t.cpu_va;
+    return true;
 }
 
 uint64_t IpcHle::TranslateGpuVaSpanTS(uint64_t gpu_va, uint64_t* out_contig, uint32_t worker_id) const {
     const uint32_t wid = worker_id <= kConstantLane ? worker_id : (worker_id & 3u);
-    const uint64_t ep = gpu_tlb_epoch_.load(std::memory_order_acquire);
-    if (ep != worker_tlb_epoch_[wid]) {
-        std::fill(std::begin(worker_tlb_[wid]), std::end(worker_tlb_[wid]), GpuVaMap{});
-        worker_tlb_epoch_[wid] = ep;
-    }
-    const size_t slot = static_cast<size_t>(((gpu_va >> 16) ^ (gpu_va >> 28)) & 4095u);
-    const auto& t = worker_tlb_[wid][slot];
-    if (t.size != 0 && gpu_va >= t.gpu_va && gpu_va < t.gpu_va + t.size) {
-        if (t.cpu_va == 0) {
-            if (out_contig) *out_contig = 0;
-            return 0;
-        }
-        if (out_contig) *out_contig = (t.gpu_va + t.size) - gpu_va;
-        return t.cpu_va + (gpu_va - t.gpu_va);
-    }
-    if (const GpuVaMap* m = FindGpuMapLockFree(gpu_va)) {
-        const GpuVaMap e = MakeGpuTlbEntry(m, gpu_va);
-        worker_tlb_[wid][slot] = e;
-        if (e.cpu_va == 0) {
-            if (out_contig) *out_contig = 0;
-            return 0;
-        }
-        if (out_contig) *out_contig = (e.gpu_va + e.size) - gpu_va;
-        return e.cpu_va + (gpu_va - e.gpu_va);
-    }
-    if (out_contig) *out_contig = 0;
-    return 0;
+    return LookupGpuTlb(gpu_va, worker_tlb_[wid]).Translate(gpu_va, out_contig);
 }
 
 uint64_t IpcHle::TranslateGpuVa(uint64_t gpu_va) const {
