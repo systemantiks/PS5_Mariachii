@@ -324,7 +324,7 @@ uint32_t IpcHle::GetOrAllocGpuChannelSyncpt(uint32_t fd) {
 
 void IpcHle::AdvanceCompletedGpuSyncpt(uint32_t sp, uint32_t val) {
     if (!IsGpuSyncpt(sp) || val == 0u) return;
-    uint32_t to_signal[32]{};
+    uint32_t to_signal[kSyncptWaiterSlots]{};
     uint32_t sig_cnt = 0;
     pthread_mutex_lock(&gpu_mtx_);
     const uint32_t prev = __atomic_load_n(&syncpoints_[sp], __ATOMIC_RELAXED);
@@ -333,7 +333,7 @@ void IpcHle::AdvanceCompletedGpuSyncpt(uint32_t sp, uint32_t val) {
     }
     const uint32_t cur = __atomic_load_n(&syncpoints_[sp], __ATOMIC_RELAXED);
     if (active_syncpt1_waiters_ > 0u) {
-        for (uint32_t i = 0; i < 32u; ++i) {
+        for (uint32_t i = 0; i < kSyncptWaiterSlots; ++i) {
             if (syncpt1_waiters_[i].active && syncpt1_waiters_[i].sp_id == sp && syncpt1_waiters_[i].target <= cur) {
                 to_signal[sig_cnt++] = syncpt1_waiters_[i].event_handle;
                 syncpt1_waiters_[i].active = false;

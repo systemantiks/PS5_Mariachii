@@ -746,7 +746,7 @@ void IpcHle::GpuThreadLoop() {
                         uint32_t needed_mask = sp_mem_mask;
                         if (active_syncpt1_waiters_ > 0u) {
                             uint32_t slot_wait_cnt = 0u;
-                            for (uint32_t i = 0u; i < 32u; ++i) {
+                            for (uint32_t i = 0u; i < kSyncptWaiterSlots; ++i) {
                                 if (syncpt1_waiters_[i].active && IsGpuSyncpt(syncpt1_waiters_[i].sp_id)) {
                                     needed_mask |= (1u << syncpt1_waiters_[i].sp_id);
                                     ++slot_wait_cnt;
@@ -1021,7 +1021,7 @@ void IpcHle::GpuThreadLoop() {
                     }
                     bool needed = false;
                     uint32_t slot_wait_cnt = 0u;
-                    for (uint32_t i = 0u; i < 32u; ++i) {
+                    for (uint32_t i = 0u; i < kSyncptWaiterSlots; ++i) {
                         if (syncpt1_waiters_[i].active && IsGpuSyncpt(syncpt1_waiters_[i].sp_id)) {
                             ++slot_wait_cnt;
                             const uint32_t sp = syncpt1_waiters_[i].sp_id;

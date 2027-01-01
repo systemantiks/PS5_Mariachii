@@ -169,6 +169,10 @@ struct IpcHleGpuState {
         uint32_t target = 0;
         uint32_t event_handle = 0;
     };
+    // Waiter table layout: nx2:syncpt slots first, then classic /dev/nvhost-ctrl event slots (0x00..0x3F).
+    static constexpr uint32_t kNx2SyncptSlots = 32u;
+    static constexpr uint32_t kNvCtrlEventSlots = 64u;
+    static constexpr uint32_t kSyncptWaiterSlots = kNx2SyncptSlots + kNvCtrlEventSlots;
     template <typename T>
     struct RawPodVec {
         T* p = nullptr;
@@ -364,7 +368,7 @@ struct IpcHleGpuState {
     uint32_t submitted_gpu_syncpt_[kGpuSyncptEnd]{};
     uint32_t frame_max_gpu_syncpt_[kGpuSyncptEnd]{};
     uint32_t slot_gpu_syncpt_[2][kGpuSyncptEnd]{};
-    Syncpt1Waiter syncpt1_waiters_[32]{};
+    Syncpt1Waiter syncpt1_waiters_[kSyncptWaiterSlots]{};
     uint32_t active_syncpt1_waiters_ = 0;
     std::atomic<uint32_t> syncpt_mem_armed_mask_{0};
     std::atomic<bool> syncpt1_poll_req_{false};
