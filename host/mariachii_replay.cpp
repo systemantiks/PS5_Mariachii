@@ -159,6 +159,17 @@ int main(int argc, char** argv) {
             verify_resources = true;
         } else if (std::strcmp(argv[i], "--seq") == 0) {
             force_seq = true;
+        } else if (std::strcmp(argv[i], "--hot") == 0 && i + 1 < argc) {
+            // Same keys and limits as the live hot_set command.
+            const char* kv = argv[++i];
+            const char* eq = std::strchr(kv, '=');
+            std::string err = "expected key=value";
+            auto& cfg = hot::GlobalHotConfig();
+            if (!eq || !cfg.StageTransaction({{std::string(kv, eq), std::string(eq + 1)}}, &err)) {
+                std::fprintf(stderr, "replay: invalid --hot %s (%s)\n", kv, err.c_str());
+                return 2;
+            }
+            (void)cfg.CommitAtFrameBoundary(0ull);
         } else if (argv[i][0] != '-' && !mframe_path) {
             mframe_path = argv[i];
         } else {
@@ -180,7 +191,7 @@ int main(int argc, char** argv) {
     }
     if (!mframe_path || (expect_stable && repeat < 2) ||
         (coverage && (expect_stable || expect_reference || expect_nonblack || compare_passes || diff_out))) {
-        std::fprintf(stderr, "Usage: %s <capture.mframe|capture.mseq> [--out out.png] [--repeat N] [--repeat-live N] [--torture-aliasing] [--from-stage1] [--seq] [--expect-stable] [--compare-targets] [--depth-window pass first step count] [--mesh-reserve] [--gpu-dm-mib MiB] [--expect-complete] [--expect-nonblack] [--coverage] [--manifest file] [--restored] [--expect-reference] [--reference-out file] [--diff-out file] [--pass-compare] [--pass-dump] [--profile] [--subgroup-hmma] [--sw] | --self-test | --vk-self-test [--sw] [--serial-resolve-limit-ns N]\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s <capture.mframe|capture.mseq> [--out out.png] [--repeat N] [--repeat-live N] [--torture-aliasing] [--from-stage1] [--seq] [--hot key=value] [--expect-stable] [--compare-targets] [--depth-window pass first step count] [--mesh-reserve] [--gpu-dm-mib MiB] [--expect-complete] [--expect-nonblack] [--coverage] [--manifest file] [--restored] [--expect-reference] [--reference-out file] [--diff-out file] [--pass-compare] [--pass-dump] [--profile] [--subgroup-hmma] [--sw] | --self-test | --vk-self-test [--sw] [--serial-resolve-limit-ns N]\n", argv[0]);
         return 2;
     }
     if (sw_llvmpipe) {
