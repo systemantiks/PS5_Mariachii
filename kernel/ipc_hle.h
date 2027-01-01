@@ -155,6 +155,17 @@ public:
     }
     void OnSyncptRequestEvent(uint32_t event_handle);
     bool TryNotifyBsdPause();
+    // A blocked poll or select returns once either counter leaves the value it
+    // started from. A checkpoint stores which ones already had, and the
+    // restored request starts from counters rebased to the new session.
+    struct BsdWaitStart {
+        uint64_t write = 0;
+        uint64_t close = 0;
+    };
+    static constexpr uint32_t kBsdWakeWrite = 1u << 0;
+    static constexpr uint32_t kBsdWakeClose = 1u << 1;
+    uint32_t BsdWakeSince(const BsdWaitStart& start);
+    BsdWaitStart RebaseBsdWait(uint32_t wake);
     void SignalStop();
     void Shutdown();
 

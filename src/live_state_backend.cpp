@@ -257,10 +257,6 @@ bool LiveStateSession::SaveToFile(const std::string& path, const state::Preview&
         if (err) *err = "Save states are unavailable";
         return false;
     }
-    if (kernel_->FrozenInBsdWait()) {
-        if (err) *err = "A socket operation is pending. Resume and try again.";
-        return false;
-    }
     const auto expected = selected ? *selected : ui::sol::handoff::Version(path);
     if (expected.size < -1) {
         if (err) *err = "Check the save slot and storage.";

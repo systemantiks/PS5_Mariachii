@@ -584,9 +584,15 @@ private:
         ArbBucket::Waiter address{};
         CvWaiter condition{};
         MtxWaiter mutex{};
+        // A socket wait is reissued by its own thread. These stay armed only
+        // for that one request.
+        uint32_t bsd_wake = 0;
+        IpcHle::BsdWaitStart bsd{};
+        bool bsd_resume = false;
     };
     std::unique_ptr<LoadedWait[]> loaded_waits_;
     bool installing_state_ = false;
+    void TakeLoadedBsdWait(const cpu::CpuState& state, uint64_t& deadline, IpcHle::BsdWaitStart& start);
     uint64_t FinishMutexWait(MtxBucket& mb, MtxWaiter& node, const cpu::CpuState& state, int32_t priority);
     uint64_t FinishAddressWait(ArbBucket& b, ArbBucket::Waiter& node, const cpu::CpuState& state,
                                uint64_t deadline, int64_t timeout_ns);

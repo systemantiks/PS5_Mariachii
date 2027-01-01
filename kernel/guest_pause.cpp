@@ -213,8 +213,12 @@ void Microkernel::ContinueLoadedWait(cpu::CpuState& state) {
     case WaitSite::Ready:
         return;
     case WaitSite::Bsd:
-        // Live IPC stacks cannot be reconstructed. The archive rejects this site.
-        RequestStop();
+        // The native IPC stack is gone, but the handler had not yet replied:
+        // the request in the message buffer and x0..x2 are as the guest sent
+        // them. Send it again and let its wait take the saved deadline and wake.
+        w.bsd_resume = true;
+        HandleSvc(state);
+        w.bsd_resume = false;
         return;
     case WaitSite::Address: {
         if (w.released) {
@@ -255,5 +259,19 @@ void Microkernel::ContinueLoadedWait(cpu::CpuState& state) {
         return;
     }
     }
+}
+
+// The saved deadline is never later than one computed now: guest time resumed
+// from the snapshot, which was taken after the request was first sent.
+void Microkernel::TakeLoadedBsdWait(const cpu::CpuState& state, uint64_t& deadline, IpcHle::BsdWaitStart& start) {
+    if (!loaded_waits_) return;
+    const auto idx = (state.tpidrro_el0 - kThreadTlsBaseVa) >> 12;
+    const auto slot =
+        idx < kMaxGuestThreads && &guest_threads_[idx].handle.state == &state ? idx : kMaxGuestThreads;
+    auto& w = loaded_waits_[slot];
+    if (!w.bsd_resume) return;
+    w.bsd_resume = false;
+    deadline = std::min(deadline, w.deadline);
+    start = w.bsd;
 }
 } // namespace mariachii::kernel

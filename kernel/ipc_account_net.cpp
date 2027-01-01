@@ -123,6 +123,25 @@ bool IpcHle::TryNotifyBsdPause() {
     return true;
 }
 
+// Only while the guest is frozen: the parked waiter cannot consume the wake.
+uint32_t IpcHle::BsdWakeSince(const BsdWaitStart& start) {
+    pthread_mutex_lock(&bsd_mtx_);
+    const uint32_t wake = (bsd_write_epoch_ != start.write ? kBsdWakeWrite : 0u) |
+                          (bsd_close_epoch_ != start.close ? kBsdWakeClose : 0u);
+    pthread_mutex_unlock(&bsd_mtx_);
+    return wake;
+}
+
+// Call before any restored guest runs, so that a write or close from another
+// restored thread cannot slip in ahead of the waiter it has to wake.
+IpcHle::BsdWaitStart IpcHle::RebaseBsdWait(uint32_t wake) {
+    pthread_mutex_lock(&bsd_mtx_);
+    const BsdWaitStart start{bsd_write_epoch_ - ((wake & kBsdWakeWrite) ? 1u : 0u),
+                             bsd_close_epoch_ - ((wake & kBsdWakeClose) ? 1u : 0u)};
+    pthread_mutex_unlock(&bsd_mtx_);
+    return start;
+}
+
 
 uint64_t IpcHle::HandleAccountRequest(uint32_t slot, uint32_t* tls, uint32_t cmd_id,
                                       bool is_domain, DomainObjKind dom_kind) {
@@ -1442,19 +1461,24 @@ uint64_t IpcHle::HandleGenericStubRequest(uint32_t session_handle, uint32_t slot
             }
             // Capture both epochs before dropping IPC ownership. A write or
             // close racing the pause must be delivered once after resume.
+            // Nothing is written to the guest before this wait returns, so a
+            // checkpoint of a parked caller holds the unanswered request and
+            // the restored thread issues it again.
             auto wait_bsd = [&](int64_t timeout_ns) {
                 pthread_mutex_lock(&bsd_mtx_);
-                const uint64_t start_w = bsd_write_epoch_;
-                const uint64_t start_c = bsd_close_epoch_;
+                BsdWaitStart start{bsd_write_epoch_, bsd_close_epoch_};
                 pthread_mutex_unlock(&ipc_mtx_);
                 auto* kernel = caller_state ? kern_ : nullptr;
-                const uint64_t deadline = kernel ? kernel->GuestDeadline(timeout_ns)
+                uint64_t deadline = kernel ? kernel->GuestDeadline(timeout_ns)
                     : timeout_ns < 0 ? uint64_t(INT64_MAX) : platform::NowNs() + uint64_t(timeout_ns);
-                while (!bsd_shutdown_ && bsd_write_epoch_ == start_w && bsd_close_epoch_ == start_c) {
+                // A reissued request keeps the deadline and the pending wake it was saved with.
+                if (kernel) kernel->TakeLoadedBsdWait(*caller_state, deadline, start);
+                while (!bsd_shutdown_ && bsd_write_epoch_ == start.write && bsd_close_epoch_ == start.close) {
                     if (kernel && kernel->StopRequested()) break;
                     if (kernel && kernel->Pausing()) {
                         // Park releases bsd_mtx_ before acknowledging the pause.
-                        kernel->Park(*caller_state, Microkernel::WaitSite::Bsd, deadline, &bsd_mtx_);
+                        kernel->Park(*caller_state, Microkernel::WaitSite::Bsd, deadline, &bsd_mtx_,
+                                     nullptr, nullptr, &start);
                         continue;
                     }
                     if (timeout_ns < 0) {
@@ -1471,7 +1495,7 @@ uint64_t IpcHle::HandleGenericStubRequest(uint32_t session_handle, uint32_t slot
                     ts.tv_nsec %= 1'000'000'000L;
                     if (pthread_cond_timedwait(&bsd_cv_, &bsd_mtx_, &ts) != 0) break;
                 }
-                const bool wrote = bsd_write_epoch_ != start_w;
+                const bool wrote = bsd_write_epoch_ != start.write;
                 pthread_mutex_unlock(&bsd_mtx_);
                 pthread_mutex_lock(&ipc_mtx_);
                 return wrote;

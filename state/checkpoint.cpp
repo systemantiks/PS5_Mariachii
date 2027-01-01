@@ -30,10 +30,12 @@ bool Checkpoint::Transfer(Archive& ar, kernel::Microkernel& kernel, cpu::CpuStat
         return false;
 
     // A parked socket request still owns its native stack and pending reply.
-    // Do not serialize it as a completed SVC or overwrite its guest buffers.
-    if (!ar.Require(!kernel.FrozenInBsdWait(), "A socket operation is pending. Resume and try again."))
-        return false;
+    // This session cannot be replaced underneath it. Saving is safe: the
+    // request is unanswered in guest memory, so Process records the wait and
+    // the restored thread sends it again.
     const bool reading = ar.Reading();
+    if (!ar.Require(!reading || !kernel.FrozenInBsdWait(), "A socket operation is pending. Resume and try again."))
+        return false;
     const uint32_t present_flags = reading ? ar.Flags() : opts.sections_mask;
     last_audio_actions_ = {};
     last_gpu_resync_ = {};

@@ -79,10 +79,15 @@ bool Process::Thread(Archive& a, K& k, cpu::CpuState& st, size_t id) {
             addr = n.cv_addr;
             priority = n.priority;
             order = Rank(&n);
+        } else if (site == Site::Bsd) {
+            // The request itself is still unanswered in guest memory. Record
+            // only a write or close that its parked waiter has not yet seen.
+            tag = k.ipc_.BsdWakeSince(*static_cast<const kernel::IpcHle::BsdWaitStart*>(parked.waiter));
+            released = tag != 0;
         }
     }
     if (!a(site, deadline, released, order, addr, tag, priority) ||
-        !a.Require(site >= Site::Ready && site <= Site::Mutex && order <= K::kMaxGuestThreads && priority >= 0 &&
+        !a.Require(site >= Site::Ready && site <= Site::Bsd && order <= K::kMaxGuestThreads && priority >= 0 &&
                    priority < 64 && deadline <= INT64_MAX))
         return false;
     if (!a.Reading()) return true;
@@ -114,6 +119,12 @@ bool Process::Thread(Archive& a, K& k, cpu::CpuState& st, size_t id) {
         return a.Require(ValidAddress(addr) && tag == uint32_t(st.x[2]) &&
                          ((st.svc_num == kernel::kSvcArbitrateLock && addr == st.x[1]) ||
                           (st.svc_num == kernel::kSvcWaitProcessWideKeyAtomic && addr == st.x[0])));
+    case Site::Bsd:
+        pending.bsd_wake = tag;
+        return a.Require((st.svc_num == kernel::kSvcSendSyncRequest ||
+                          st.svc_num == kernel::kSvcSendSyncRequestWithUserBuffer) &&
+                         tag <= (kernel::IpcHle::kBsdWakeWrite | kernel::IpcHle::kBsdWakeClose) &&
+                         released == (tag != 0) && !order && !addr && !priority);
     default:
         return true;
     }
@@ -210,6 +221,10 @@ bool Process::Queue(K& k, cpu::CpuState& main) {
             auto& b = k.CvBucketFor(item.condition.cv_addr);
             if (item.order != Rank(b.tail) + (b.tail ? 1u : 0u)) return false;
             Enqueue(b, item.condition);
+        } else if (item.site == Site::Bsd) {
+            // Socket waiters have no queue. Fix their starting point now so
+            // that a wake from a thread that restarts first is not lost.
+            item.bsd = k.ipc_.RebaseBsdWait(item.bsd_wake);
         }
     }
     return true;

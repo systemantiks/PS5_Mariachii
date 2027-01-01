@@ -756,15 +756,22 @@ struct SolSessionTest {
                 BuildCmifReq(msg, 24, &fd, 1);
                 CHECK(!ipc.SendSyncRequest(bsd, control));
                 CHECK(ReadCmifResp(msg, false).words[0] == 8);
-                // Neither side of an in-place transfer may touch guest RAM.
+                // A save records the unanswered request. This session cannot be
+                // replaced while the request is live. Neither may touch guest RAM.
+                const auto parked = root + (select ? "/select.sol" : "/poll.sol");
                 for (bool reading : {false, true}) {
                     state::Archive ar;
                     state::Preview preview{3, 4, {}};
                     CHECK(reading ? ar.Open(path, checkpoint.Key(), preview)
-                                  : ar.Create(path, checkpoint.Key(), preview));
+                                  : ar.Create(parked, checkpoint.Key(), preview));
                     const auto at = ar.Position();
-                    CHECK(!checkpoint.Transfer(ar, *kern, st) && ar.Position() == at);
-                    CHECK(std::strstr(ar.Error(), "socket") && *ready == input);
+                    if (reading) {
+                        CHECK(!checkpoint.Transfer(ar, *kern, st) && ar.Position() == at);
+                        CHECK(std::strstr(ar.Error(), "socket"));
+                    } else {
+                        CHECK(checkpoint.Transfer(ar, *kern, st) && ar.Position() > at && ar.Finish());
+                    }
+                    CHECK(*ready == input);
                 }
             } else if (timed) {
                 const auto frozen = ipc.GuestNowNs();
@@ -794,7 +801,7 @@ struct SolSessionTest {
         kern->Shutdown();
         jit->Shutdown();
         mem->Shutdown();
-        std::fprintf(stderr, "BSD pause: poll/select, timed waits, checkpoint refusal, close and stop passed\n");
+        std::fprintf(stderr, "BSD pause: poll/select, timed waits, parked checkpoint, close and stop passed\n");
         return 0;
     }
 
