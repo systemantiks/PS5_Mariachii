@@ -802,8 +802,18 @@ bool RunLiveTitleBringUp(memory::GuestMemory& mem, const char* title_name, const
             bool dumped_boot_stall = false;
             bool dumped_play_stall = false;
             uint64_t next_tick_ns = platform::NowNs() + ctx->frame_ns;
+            uint32_t pace_phase = 0;
+            // Fast forward scales guest time. A 120 FPS target only adds vsync ticks.
+            const auto tick_rate = [ctx](unsigned* speed, unsigned* pace) {
+                const bool frozen = ctx->kern->Frozen();
+                *speed = frozen ? 1u : ctx->kern->GuestRate();
+                const unsigned mult = ctx->ipc->VsyncTickMultiplier();
+                *pace = (frozen || mult == 0u) ? 1u : mult;
+                return *speed * *pace;
+            };
             while (!ctx->stop.load(std::memory_order_acquire)) {
-                const unsigned rate = ctx->kern->Frozen() ? 1u : ctx->kern->GuestRate();
+                unsigned speed = 1, pace_mult = 1;
+                const unsigned rate = tick_rate(&speed, &pace_mult);
                 const uint64_t kFrameNs = ctx->frame_ns / rate;
                 const uint64_t now = platform::NowNs();
                 if (next_tick_ns > now + 80'000ull) {
@@ -829,14 +839,15 @@ bool RunLiveTitleBringUp(memory::GuestMemory& mem, const char* title_name, const
                     platform::StallWatchdog::TickCoarseClock(done / 1'000'000ull);
                     platform::StallWatchdog::OnFramePresented();
                     pres_stall_ticks = 0;
-                    const auto next_rate = ctx->kern->Frozen() ? 1u : ctx->kern->GuestRate();
+                    unsigned next_speed = 1, next_pace = 1;
+                    const auto next_rate = tick_rate(&next_speed, &next_pace);
                     if (next_rate != rate) next_tick_ns = done + ctx->frame_ns / next_rate;
                     else if (next_tick_ns < done) next_tick_ns = done;
                     continue;
                 }
                 if (next_tick_ns + kFrameNs < after) {
                     next_tick_ns = after + kFrameNs;
-                } else if (rate == 1) {
+                } else if (speed == 1) {
                     // Gently PLL-lock the software VSync ticker to the real PS5 hardware HDMI VBlank
                     // (targeting 2.5 ms after hardware VBlank so queued flips never straddle the HDMI
                     // vblank edge or drift against the crystal over long 60 FPS sessions).
@@ -851,11 +862,13 @@ bool RunLiveTitleBringUp(memory::GuestMemory& mem, const char* title_name, const
                         hw_per_ns >= 16'000'000ull && hw_per_ns <= 17'200'000ull &&
                         after >= hw_vb_ns && (after - hw_vb_ns) < hw_per_ns * 2ull) {
                         const uint64_t anchor = hw_vb_ns + 2'500'000ull;
+                        // Extra pacing ticks divide the display period evenly.
+                        const uint64_t lock_ns = hw_per_ns / pace_mult;
                         const uint64_t rem = (next_tick_ns >= anchor)
-                                                 ? ((next_tick_ns - anchor) % hw_per_ns)
-                                                 : (hw_per_ns - ((anchor - next_tick_ns) % hw_per_ns)) % hw_per_ns;
-                        const int64_t err = (rem > hw_per_ns / 2ull)
-                                                ? (static_cast<int64_t>(rem) - static_cast<int64_t>(hw_per_ns))
+                                                 ? ((next_tick_ns - anchor) % lock_ns)
+                                                 : (lock_ns - ((anchor - next_tick_ns) % lock_ns)) % lock_ns;
+                        const int64_t err = (rem > lock_ns / 2ull)
+                                                ? (static_cast<int64_t>(rem) - static_cast<int64_t>(lock_ns))
                                                 : static_cast<int64_t>(rem);
                         int64_t nudge = -(err / 16);
                         constexpr int64_t kMaxNudgeNs = 25'000;
@@ -875,6 +888,8 @@ bool RunLiveTitleBringUp(memory::GuestMemory& mem, const char* title_name, const
                         scePthreadSetaffinity(pthread_self(), disp_mask);
                     }
                 }
+                // Housekeeping keeps counting display periods, not pacing ticks.
+                if (pace_mult > 1u && (++pace_phase % pace_mult) != 0u) continue;
                 ++ticks;
                 if ((ticks % 6u) == 0u) {
                     platform::StallWatchdog::TickCoarseClock(after / 1'000'000ull);

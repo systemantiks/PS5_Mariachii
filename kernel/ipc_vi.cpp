@@ -13,6 +13,7 @@
 #include "platform/mcrash.h"
 #include <unistd.h>
 #include "kernel/deadline_sched.h"
+#include "kernel/frame_pace.h"
 #include "kernel/frame_timeline.h"
 #include "kernel/sync_trace.h"
 #include "platform/hot_config.h"
@@ -79,6 +80,13 @@ void IpcHle::SubmitPresentLocked(uint64_t pres_rt_va, uint32_t swap_interval, ui
     if (swap_interval < 1u) swap_interval = 1u;
     if (swap_interval > 4u) swap_interval = 4u;
     if (req_hz < 30u || req_hz > 240u) req_hz = 60u;
+    // A target frame rate replaces the cadence the guest asked for.
+    const uint32_t pace_fps = pace_target_fps_.load(std::memory_order_relaxed);
+    if (pace_fps != 0u) {
+        const frame_pace::Cadence forced = frame_pace::Resolve(pace_fps, swap_interval, req_hz);
+        swap_interval = forced.swap_interval;
+        req_hz = forced.hz;
+    }
     last_req_hz_.store(req_hz, std::memory_order_release);
     const uint32_t prev_sw = last_swap_interval_.exchange(swap_interval, std::memory_order_acq_rel);
     const uint64_t cur_vt0 = vsync_ticks_.load(std::memory_order_acquire);
@@ -112,7 +120,7 @@ void IpcHle::SubmitPresentLocked(uint64_t pres_rt_va, uint32_t swap_interval, ui
     timeline::Set(seq, timeline::Enqueue, t_pq);
     timeline::Set(seq, timeline::SwapWord, swap_word);
     timeline::Set(seq, timeline::SwapInterval, swap_interval);
-    timeline::Set(seq, timeline::GuestHz, req_hz);
+    timeline::Set(seq, timeline::GuestHz, req_hz * frame_pace::TickMultiplier(pace_fps));
     item.present_rt_va = pres_rt_va;
     item.pace_vsync_tick = pres_vt;
     item.present_shown_size = shown_size;
@@ -284,11 +292,15 @@ void IpcHle::TickVsync() {
             if (ev != 0u) events[count++] = ev;
         }
     }
+    // A 120 target doubles the ticks, not time: the audio fallback keeps
+    // running once per display period.
+    const uint32_t tick_mult = pace_tick_mult_.load(std::memory_order_relaxed);
+    const bool period_tick = tick_mult <= 1u || (cur_vt % tick_mult) == 0u;
     const uint32_t aev = audren_event_handle_.load(std::memory_order_acquire);
-    if (aev != 0u && !audio_out_.IsRunning() && count < 48u) {
+    if (aev != 0u && period_tick && !audio_out_.IsRunning() && count < 48u) {
         events[count++] = aev;
     }
-    if (!audio_out_.IsRunning()) {
+    if (period_tick && !audio_out_.IsRunning()) {
         PumpAudSmxStreams(256u, signal);
     }
     if (pausing) {
@@ -404,8 +416,8 @@ void IpcHle::PresentDoneCb(uint64_t pres_seq, uint64_t done_ns, double present_m
         const uint32_t cur_hz = self->last_req_hz_.load(std::memory_order_relaxed);
         const uint32_t eff_sw = (cur_sw >= 1u && cur_sw <= 4u) ? cur_sw : 1u;
         const uint32_t eff_hz = (cur_hz >= 30u && cur_hz <= 240u) ? cur_hz : 60u;
-        const double target_ms = (1000.0 * static_cast<double>(eff_sw)) / static_cast<double>(eff_hz);
-        const double drop_thresh_ms = (target_ms <= 17.5) ? 18.5 : (target_ms + 2.0);
+        const double drop_thresh_ms = frame_pace::DropThresholdMs(
+            eff_sw, eff_hz, self->pace_tick_mult_.load(std::memory_order_relaxed));
         if (cur_dt > drop_thresh_ms) ++self->pres_win_drops_;
         timeline::Set(pres_seq, timeline::ReportedDrop, cur_dt > drop_thresh_ms);
         self->pres_fdt_ring_[self->pres_fdt_pos_] = static_cast<float>(cur_dt);
@@ -703,14 +715,20 @@ uint64_t IpcHle::HandleNx2Vi2Request(uint32_t session_handle, uint32_t slot, Ser
                         return kResultSuccess;
                     }
                     const uint32_t w12 = args[10];
-                    const uint32_t swap_interval = ((w12 >> 16) < 1u) ? 1u : (((w12 >> 16) > 4u) ? 4u : (w12 >> 16));
-                    const uint32_t req_hz = ((w12 & 0xFFFFu) >= 30u && (w12 & 0xFFFFu) <= 240u) ? (w12 & 0xFFFFu) : 60u;
+                    const uint32_t guest_interval = ((w12 >> 16) < 1u) ? 1u : (((w12 >> 16) > 4u) ? 4u : (w12 >> 16));
+                    const uint32_t guest_hz = ((w12 & 0xFFFFu) >= 30u && (w12 & 0xFFFFu) <= 240u) ? (w12 & 0xFFFFu) : 60u;
+                    // A target frame rate replaces the cadence the guest asked for. The log
+                    // and the boot trace keep recording the guest's own request.
+                    const uint32_t pace_fps = pace_target_fps_.load(std::memory_order_relaxed);
+                    const frame_pace::Cadence cadence = frame_pace::Resolve(pace_fps, guest_interval, guest_hz);
+                    const uint32_t swap_interval = cadence.swap_interval;
+                    const uint32_t req_hz = cadence.hz;
                     last_req_hz_.store(req_hz, std::memory_order_release);
                     const uint32_t prev_sw = last_swap_interval_.exchange(swap_interval, std::memory_order_acq_rel);
                     if (w12 != last_swap_word_) {
                         last_swap_word_ = w12;
                         platform::Log("nx2:vi2: present #%llu swap_interval=%u at %u Hz (word12=0x%08x)",
-                                      static_cast<unsigned long long>(seq), swap_interval, req_hz, w12);
+                                      static_cast<unsigned long long>(seq), guest_interval, guest_hz, w12);
                     }
                     const uint64_t cur_vt0 = vsync_ticks_.load(std::memory_order_acquire);
                     if (swap_interval < prev_sw && cur_vt0 > 0u) {
@@ -748,7 +766,7 @@ uint64_t IpcHle::HandleNx2Vi2Request(uint32_t session_handle, uint32_t slot, Ser
 #ifndef MARIACHII_PUBLIC_BUILD
                     if (mboot_recorder_->IsRecording()) {
                         const uint64_t rt_cva = (pres_rt_va != 0ull) ? TranslateGpuVaLockFree(pres_rt_va) : 0ull;
-                        mboot_recorder_->RecordPresentMilestone(seq, pres_rt_va, rt_cva, swap_interval, req_hz,
+                        mboot_recorder_->RecordPresentMilestone(seq, pres_rt_va, rt_cva, guest_interval, guest_hz,
                                                                args[5], args[6]);
                     }
 #endif
@@ -765,7 +783,7 @@ uint64_t IpcHle::HandleNx2Vi2Request(uint32_t session_handle, uint32_t slot, Ser
                     timeline::Set(seq, timeline::Enqueue, t_pq);
                     timeline::Set(seq, timeline::SwapWord, w12);
                     timeline::Set(seq, timeline::SwapInterval, swap_interval);
-                    timeline::Set(seq, timeline::GuestHz, req_hz);
+                    timeline::Set(seq, timeline::GuestHz, req_hz * frame_pace::TickMultiplier(pace_fps));
                     timeline::Set(seq, timeline::GpuWaitArmed, gpu_wait_armed_ns_.exchange(0, std::memory_order_relaxed));
                     timeline::Set(seq, timeline::GpuWaitMask, gpu_wait_mask_.exchange(0, std::memory_order_relaxed));
                     timeline::Set(seq, timeline::GpuMapCount, gpu_map_count_.load(std::memory_order_relaxed));

@@ -419,18 +419,24 @@ bool TestValidationAndConfigTelemetry(const std::vector<uint8_t>& valid_obj) {
     CHECK(HotConfigManager::IsKnownKey("readback_parallel"));
     CHECK(HotConfigManager::IsKnownKey("readback_preempt"));
     CHECK(HotConfigManager::IsKnownKey("readback_hash_min_kib"));
+    CHECK(HotConfigManager::IsKnownKey("pace_target_fps"));
     CHECK(!HotConfigManager::IsKnownKey("not_a_real_key"));
     std::string cerr;
+    CHECK(!cfg.StageTransaction({{"pace_target_fps", "90"}}, &cerr));
+    CHECK(cerr.find("pace_target_fps") != std::string::npos);
+    CHECK(!cfg.StageTransaction({{"pace_target_fps", "240"}}, &cerr));
     CHECK(!cfg.StageTransaction({{"readback_event", "2"}}, &cerr));
     CHECK(!cfg.StageTransaction({{"readback_preempt", "2"}}, &cerr));
     CHECK(!cfg.StageTransaction({{"readback_hash_min_kib", "4097"}}, &cerr));
     CHECK(cfg.StageTransaction({{"stage2_chunk_draws", "128"}, {"pacing_headroom_us", "-500"},
                                 {"readback_event", "0"}, {"readback_parallel", "0"},
-                                {"readback_preempt", "0"}, {"readback_hash_min_kib", "64"}}, &cerr));
+                                {"readback_preempt", "0"}, {"readback_hash_min_kib", "64"},
+                                {"pace_target_fps", "120"}}, &cerr));
     bool aff = false;
     CHECK(cfg.CommitAtFrameBoundary(50u, &aff));
     const HotConfig snap = cfg.ActiveSnapshot();
     CHECK(snap.stage2_chunk_draws == 128u);
+    CHECK(snap.pace_target_fps == 120u && kDefaultHotConfig.pace_target_fps == 0u);
     CHECK(snap.pacing_headroom_us == -500);
     CHECK(!snap.readback_event && !snap.readback_parallel && snap.readback_hash_min_kib == 64u);
     CHECK(!snap.readback_preempt && kDefaultHotConfig.readback_preempt);
@@ -472,6 +478,7 @@ bool TestValidationAndConfigTelemetry(const std::vector<uint8_t>& valid_obj) {
     CHECK(cjson.find("\"pacing_adjustments\":1") != std::string::npos);
     CHECK(cjson.find("\"sim_dm_ballast_mib\":") != std::string::npos);
     CHECK(cjson.find("\"sim_gpu_scale_pct\":") != std::string::npos);
+    CHECK(cjson.find("\"pace_target_fps\":120") != std::string::npos);
     CHECK(cjson.find("\"sim_dm_ballast_actual_mib\":2048") != std::string::npos);
     CHECK(cjson.find("\"sim_gpu_ballast_target_us\":500}}") != std::string::npos);
 

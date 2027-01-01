@@ -1071,6 +1071,8 @@ void IpcHle::EnsureGpuThreadStarted() {
             recorder_->SetPresentDoneHook(&IpcHle::PresentDoneCb, this);
             platform::StartFlipObserver();
         }
+        // A target frame rate set remotely before launch holds from the first frame.
+        if (HOT_PARAM(pace_target_fps) != 0u) ApplyTargetFrameRate();
         pthread_attr_t attr{};
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, 8u * 1024u * 1024u); // 8 MiB stack for RADV ACO shader compiles

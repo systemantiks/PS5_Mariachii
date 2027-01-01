@@ -12,6 +12,7 @@
 #include "cpu/a64_jit.h"
 #include "kernel/cpu_trace.h"
 #include "kernel/deadline_sched.h"
+#include "kernel/frame_pace.h"
 #include "memory/guest_memory.h"
 #include "memory/scene_residency.h"
 #include "kernel/microkernel.h"
@@ -458,6 +459,9 @@ void IpcHle::CommitHotStateAtQuiescentBoundary([[maybe_unused]] uint64_t pres_nu
         if (guest_mem_ != nullptr && hc.sim_dm_ballast_mib != guest_mem_->SimDmBallastMiB()) {
             (void)guest_mem_->SyncSimDmBallast(hc.sim_dm_ballast_mib);
         }
+        const uint32_t remote_fps = frame_pace::Sanitize(hc.pace_target_fps);
+        const uint32_t want_fps = remote_fps ? remote_fps : pace_request_fps_.load(std::memory_order_acquire);
+        if (want_fps != pace_target_fps_.load(std::memory_order_acquire)) ApplyTargetFrameRate();
     }
     hot::GlobalHotLoader().CommitPendingAtFrameBoundary(pres_num);
     if (aff_changed || hot::GlobalHotConfig().ConsumeAffinityDirty()) {

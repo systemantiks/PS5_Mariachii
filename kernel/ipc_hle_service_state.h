@@ -686,6 +686,11 @@ struct IpcHleServiceState {
     uint32_t last_swap_word_ = 0xFFFFFFFFu;
     std::atomic<uint32_t> last_swap_interval_{1};
     std::atomic<uint32_t> last_req_hz_{60};
+    // Target frame rate (kernel/frame_pace.h). The request waits for the
+    // display handoff. The active rate and its tick multiplier change together.
+    std::atomic<uint32_t> pace_request_fps_{0};
+    std::atomic<uint32_t> pace_target_fps_{0};
+    std::atomic<uint32_t> pace_tick_mult_{1};
 
 
     platform::MultiPadSet pads_{};

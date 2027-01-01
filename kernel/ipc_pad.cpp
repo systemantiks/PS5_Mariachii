@@ -5,7 +5,9 @@
 #include "gpu/debug_server.h"
 #include "memory/guest_memory.h"
 #include "gpu/parallel_recorder.h"
+#include "kernel/frame_pace.h"
 #include "kernel/microkernel.h"
+#include "platform/hot_config.h"
 #include "ui/config.h"
 #include "platform/ps5/log.h"
 #ifndef MARIACHII_HOST_BUILD
@@ -255,16 +257,51 @@ void IpcHle::ReleaseDisplay(unsigned rate, bool uncapped, unsigned steps) {
         last_present_pace_vt_ = pace_last_vsync_tick_ = pace_last_deadline_ns_ = 0;
         last_pres_exit_ns_.store(0, std::memory_order_relaxed);
         pres_prev_done_ns_ = 0;
-        if (recorder_) {
-            recorder_->SetFastForward(rate > 1, host_vblank_ns_);
-            recorder_->SetMenuStep(steps != 0);
-        }
+        if (recorder_) recorder_->SetMenuStep(steps != 0);
+        // Sets the physical flip cadence for fast forward and the target frame rate.
+        ApplyTargetFrameRate();
     }
     steps_left_.store(owned ? steps : 0, std::memory_order_release);
     display_requested_.store(false, std::memory_order_release);
     display_generation_.fetch_add(1u, std::memory_order_acq_rel);
     pthread_cond_broadcast(&gpu_cv_);
     pthread_mutex_unlock(&gpu_mtx_);
+}
+
+void IpcHle::SetTargetFrameRate(unsigned fps) {
+    pace_request_fps_.store(frame_pace::Sanitize(fps), std::memory_order_release);
+}
+
+void IpcHle::ApplyTargetFrameRate() {
+    uint32_t fps = pace_request_fps_.load(std::memory_order_acquire);
+    // Developer builds can override the menu remotely. Public builds fold this to 0.
+    const uint32_t remote = frame_pace::Sanitize(HOT_PARAM(pace_target_fps));
+    if (remote != 0u) fps = remote;
+    const uint32_t mult = frame_pace::TickMultiplier(fps);
+    const bool fast_forward = presenting_rate_ > 1u;
+    bool every_vblank = false;
+    if (recorder_ != nullptr) {
+        // 120 flips on every vblank where the output runs at 119.88 Hz. On a
+        // 59.94 Hz output each frame is still rendered in full, and only the
+        // physical copy of a frame the display has no refresh for is left out.
+        every_vblank = recorder_->SetHighRefreshOutput(mult > 1u && !fast_forward);
+        // Paced frames reach the recorder about one tick apart. Allow for
+        // their jitter so every second frame is shown, not a random one.
+        const bool halve = mult > 1u && !every_vblank && !fast_forward;
+        recorder_->SetFastForward(fast_forward || halve, host_vblank_ns_, halve ? host_vblank_ns_ / 4u : 0u);
+        recorder_->SetOffscreenReports(mult > 1u);
+    }
+    pace_tick_mult_.store(mult, std::memory_order_release);
+    if (pace_target_fps_.exchange(fps, std::memory_order_acq_rel) != fps) {
+        if (fps == 0u) {
+            platform::Log("nx2:vi2: target frame rate off, the game sets its own cadence");
+        } else {
+            platform::Log("nx2:vi2: target frame rate %u FPS (%u ticks per display period, %s)", fps, mult,
+                          mult <= 1u ? "every frame shown"
+                          : every_vblank ? "119.88 Hz flips"
+                                         : "display shows one frame per refresh");
+        }
+    }
 }
 
 uint8_t* IpcHle::PointerMemory(uint32_t h) const {

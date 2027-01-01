@@ -216,6 +216,11 @@ public:
     bool TakeDisplay();
     void CancelDisplayRequest();
     void ReleaseDisplay(unsigned speed, bool uncapped, unsigned steps = 0);
+    // Benchmark pacing: 0 keeps the game's own cadence, otherwise 30, 60 or 120
+    // frames per second. A request takes effect with the next ReleaseDisplay.
+    void SetTargetFrameRate(unsigned fps);
+    unsigned TargetFrameRate() const { return pace_target_fps_.load(std::memory_order_acquire); }
+    unsigned VsyncTickMultiplier() const { return pace_tick_mult_.load(std::memory_order_acquire); }
     bool StepPending() const { return steps_left_.load(std::memory_order_acquire) != 0; }
     void PollPausedExit();
     ui::sol::Input ReadMenuController(ui::sol::Menu& menu, uint64_t now);
@@ -565,6 +570,8 @@ private:
     void ExecuteGpfifoWords(const uint32_t* w, uint32_t num_words, uint64_t base_gpu_va = 0, uint32_t next_hdr = 0);
     static void WaitForVsyncTickCb(uint64_t target_tick, void* user);
     static void PresentDoneCb(uint64_t pres_seq, uint64_t done_ns, double present_ms, void* user);
+    // Caller owns the recorder: the display handoff, or the GPU thread between frames.
+    void ApplyTargetFrameRate();
     void EnsureGpuThreadStarted();
     void DrainGpuThread();
     static void HotWakeThunk(void* user);

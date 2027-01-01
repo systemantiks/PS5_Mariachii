@@ -102,6 +102,9 @@ struct alignas(64) HotConfig {
     // Dev-only PS5 Fat/Slim hardware simulator (0 / 100 = native PS5 Pro; folds out in public builds)
     uint32_t sim_dm_ballast_mib = 0u;
     uint32_t sim_gpu_scale_pct = 100u;
+
+    // Remote override of the quick menu's target frame rate: 0 (the menu decides), 30, 60 or 120.
+    uint32_t pace_target_fps = 0u;
 };
 
 inline constexpr HotConfig kDefaultHotConfig{};
@@ -366,7 +369,7 @@ public:
                k == "warm_run_units" ||
                k == "jit_warm_plan" || k == "spirv_prewarm" || k == "radv_elide_l2_barriers" ||
                k == "rescue_slice_us" || k == "sleeper_grace_us" || k == "host_slice_us" ||
-               k == "sim_dm_ballast_mib" || k == "sim_gpu_scale_pct";
+               k == "sim_dm_ballast_mib" || k == "sim_gpu_scale_pct" || k == "pace_target_fps";
     }
 
     // Lock-free runtime telemetry recorders (no-op in MARIACHII_PUBLIC_BUILD).
@@ -490,6 +493,7 @@ public:
                 "\"aff_render_mask\":\"0x%llx\",\"aff_workers_mask\":\"0x%llx\","
                 "\"aff_audio_mask\":\"0x%llx\","
                 "\"hle_log_level\":%u,\"hle_fs_readahead_kb\":%u,\"hle_audio_latency_ms\":%u,"
+                "\"pace_target_fps\":%u,"
                 "\"sim_dm_ballast_mib\":%u,\"sim_gpu_scale_pct\":%u},"
                 "\"telemetry\":{"
                 "\"affinity_applied_gen\":%llu,"
@@ -528,6 +532,7 @@ public:
                 static_cast<unsigned long long>(c.aff_workers_mask),
                 static_cast<unsigned long long>(c.aff_audio_mask),
                 c.hle_log_level, c.hle_fs_readahead_kb, c.hle_audio_latency_ms,
+                c.pace_target_fps,
                 c.sim_dm_ballast_mib, c.sim_gpu_scale_pct,
                 static_cast<unsigned long long>(t.affinity_applied_gen),
                 static_cast<unsigned long long>(t.jit_invalidate_count),
@@ -699,6 +704,7 @@ private:
         if (k == "hle_audio_latency_ms") return ParseU32(v, 4u, 100u, &c.hle_audio_latency_ms, err, k.c_str());
         if (k == "sim_dm_ballast_mib") return ParseU32(v, 0u, 4096u, &c.sim_dm_ballast_mib, err, k.c_str());
         if (k == "sim_gpu_scale_pct") return ParseU32(v, 100u, 250u, &c.sim_gpu_scale_pct, err, k.c_str());
+        if (k == "pace_target_fps") return ParseU32(v, 0u, 120u, &c.pace_target_fps, err, k.c_str());
 
         if (err) *err = "unknown hot config key: " + k;
         return false;
@@ -715,6 +721,11 @@ private:
         }
         if (c.jit_reclaim_low_mib > c.jit_reclaim_high_mib) {
             if (err) *err = "require jit_reclaim_low_mib <= jit_reclaim_high_mib";
+            return false;
+        }
+        if (c.pace_target_fps != 0u && c.pace_target_fps != 30u && c.pace_target_fps != 60u &&
+            c.pace_target_fps != 120u) {
+            if (err) *err = "require pace_target_fps to be 0, 30, 60 or 120";
             return false;
         }
         return true;

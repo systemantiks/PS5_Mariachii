@@ -355,6 +355,44 @@ class DisplayHandoffTest {
         fresh->Shutdown();
     }
 
+    // A target frame rate stays a request until the menu hands the display back.
+    static void TargetFrameRate(Microkernel& kernel) {
+        auto ipc = std::make_unique<IpcHle>();
+        auto recorder = std::make_unique<gpu::ParallelRecorder>();
+        std::vector<uint8_t> ram(0x100000);
+        ipc->Init(ram.data(), nullptr, nullptr, recorder.get());
+        ipc->SetMicrokernel(&kernel);
+        const auto handoff = [&](unsigned fps, unsigned speed) {
+            ipc->SetTargetFrameRate(fps);
+            Require(kernel.Frozen() && ipc->TakeDisplay(), __LINE__);
+            ipc->ReleaseDisplay(speed, false);
+        };
+        ipc->SetTargetFrameRate(120);
+        Require(!ipc->TargetFrameRate() && ipc->VsyncTickMultiplier() == 1 && !recorder->accelerated_period_ns_,
+                __LINE__);
+        // Without a 119.88 Hz output every frame is rendered, one per refresh
+        // is shown and the others are reported as they complete.
+        handoff(120, 1);
+        Require(ipc->TargetFrameRate() == 120 && ipc->VsyncTickMultiplier() == 2 &&
+                recorder->accelerated_period_ns_ == ipc->host_vblank_ns_ &&
+                recorder->physical_flip_early_ns_ == ipc->host_vblank_ns_ / 4 && recorder->offscreen_reports_,
+                __LINE__);
+        handoff(30, 1);
+        Require(ipc->TargetFrameRate() == 30 && ipc->VsyncTickMultiplier() == 1 &&
+                !recorder->accelerated_period_ns_ && !recorder->offscreen_reports_, __LINE__);
+        // Fast forward keeps its own display cadence under any target.
+        handoff(60, 2);
+        Require(ipc->TargetFrameRate() == 60 && ipc->VsyncTickMultiplier() == 1 &&
+                recorder->accelerated_period_ns_ == ipc->host_vblank_ns_ && !recorder->physical_flip_early_ns_ &&
+                !recorder->offscreen_reports_, __LINE__);
+        handoff(45, 1);
+        Require(!ipc->TargetFrameRate() && ipc->VsyncTickMultiplier() == 1 && !recorder->accelerated_period_ns_ &&
+                !recorder->offscreen_reports_, __LINE__);
+        std::fprintf(stderr, "Target frame rate: applied at the display handoff only\n");
+        ipc->SetMicrokernel(nullptr);
+        ipc->Shutdown();
+    }
+
 #ifndef MARIACHII_PUBLIC_BUILD
     static void PausedReturn(Microkernel& kernel) {
         auto debug = std::make_unique<gpu::DebugControlState>();
@@ -1403,6 +1441,7 @@ public:
         Require(kernel.Frozen() && !ipc.gpu_thread_started_, __LINE__);
         const bool bounded = ContendedPause(kernel);
         RestoredBeforeFirstSubmit(kernel);
+        TargetFrameRate(kernel);
 #ifndef MARIACHII_PUBLIC_BUILD
         PausedReturn(kernel);
 #endif
