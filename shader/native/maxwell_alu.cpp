@@ -625,7 +625,21 @@ void MaxwellTranslator::ExecI2f(Id src, bool is64) {
     const unsigned float_fmt = ins.U<8, 2>(), int_fmt = ins.U<10, 2>();
     const bool sign = ins.Bit<13>(), neg = ins.Bit<45>(), abs = ins.Bit<49>();
     const unsigned round = ins.U<39, 2>(), sel = ins.U<41, 2>();
-    if (float_fmt == 0u || (is64 && float_fmt == 3u)) { Reject("I2F format"); return; }
+    if (float_fmt == 0u) { Reject("I2F format"); return; }
+    const auto wide = [&](Id value) {
+        const Id d = m.Cast(m.U64(), value);
+        Dest(Half(d, 0));
+        Write(ins.D() + 1u, {Half(d, 1)});
+    };
+    if (is64 && float_fmt == 3u) {
+        // binary64 keeps 53 significant bits, so a 64-bit source rounds. Only the default
+        // nearest-even mode is lowered; the directed modes need their own exact sequence.
+        if (round) { Reject("I2F F64 rounding"); return; }
+        const Id d = sign ? m.Expr(m.F64(), Op::OpConvertSToF, m.Cast(m.S64(), src))
+                          : m.Expr(m.F64(), Op::OpConvertUToF, src);
+        wide(AbsNegF64(d, abs && sign, neg));
+        return;
+    }
     if (is64) {
         const Id lo = Half(src, 0), hi = Half(src, 1);
         Id res;
@@ -648,15 +662,17 @@ void MaxwellTranslator::ExecI2f(Id src, bool is64) {
         w = m.Expr(m.U32, sign ? Op::OpBitFieldSExtract : Op::OpBitFieldUExtract, w, K(sel * 8u), K(bits));
     }
     if (abs && sign) w = ToU(m.Ext(m.S32, GLSLstd450SAbs, ToI(w)));
+    if (float_fmt == 3u) {
+        // Every 32-bit integer is exact in binary64: no rounding mode applies and no
+        // single-precision intermediate may be used.
+        const Id d = (sign && !abs) ? m.Expr(m.F64(), Op::OpConvertSToF, ToI(w))
+                                    : m.Expr(m.F64(), Op::OpConvertUToF, w);
+        wide(AbsNegF64(d, false, neg));
+        return;
+    }
     Id f = FromInteger(w, sign, round);
     if (neg) f = m.Unary(Op::OpFNegate, f);
-    if (float_fmt == 1u) Dest(PackHalf(f, m.Real(0.0f), round));
-    else if (float_fmt == 2u) Dest(ToU(f));
-    else {
-        const Id d = m.Cast(m.U64(), m.Expr(m.F64(), Op::OpFConvert, f));
-        Dest(Half(d, 0));
-        Write(ins.D() + 1u, {Half(d, 1)});
-    }
+    Dest(float_fmt == 1u ? PackHalf(f, m.Real(0.0f), round) : ToU(f));
 }
 
 void MaxwellTranslator::ExecI2i(Id src_a) {
