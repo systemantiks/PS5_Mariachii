@@ -1152,6 +1152,31 @@ int RunVkMultiFrameSelfTest(bool force_sw, uint32_t serial_ns_limit) {
                         std::printf("vk-self-test: >512 KiB LargeShadow stale-RAM & sub-range guard PASS\n");
                     }
                 }
+                // A texture that returns after a long unused spell asks whether its memory changed since
+                // its last check. Writes made two frames ago still sit in a ring table that joins the
+                // 64 KiB unit history only after the current frame is submitted, so that table must be read.
+                {
+                    constexpr uint64_t kReturnVa = 0x5A40000ull;
+                    constexpr uint64_t kQuietVa = 0x5A80000ull;
+                    std::memset(dp_storage.data(), 0, dp_storage.size());
+                    rec.SetCurrentDirtyTableIndex(0u, /*scrub_retired=*/false);
+                    run_ssbo_frame(1u, {}, nullptr);
+                    rec.SetCurrentDirtyTableIndex(1u, /*scrub_retired=*/false);
+                    run_ssbo_frame(0u, {}, nullptr);
+                    // Current table 1, previous 0, guest's live table 2, two frames back 3.
+                    cpu::MarkGuestDirtyPages(dp_tables[3], kReturnVa, 16u);
+                    const bool seen_two_back = rec.TestWasCpuRangeDirtySince(kReturnVa, 16384u, UINT32_MAX);
+                    const bool seen_quiet = rec.TestWasCpuRangeDirtySince(kQuietVa, 16384u, UINT32_MAX);
+                    if (!seen_two_back || seen_quiet) {
+                        std::fprintf(stderr,
+                                     "vk-self-test FAIL: dirty history two frames back seen=%d quiet=%d "
+                                     "(want 1 / 0)\n",
+                                     seen_two_back ? 1 : 0, seen_quiet ? 1 : 0);
+                        ++errs;
+                    } else {
+                        std::printf("vk-self-test: dirty history covers the table from two frames back PASS\n");
+                    }
+                }
                 uint8_t* null_dp[4]{nullptr, nullptr, nullptr, nullptr};
                 rec.SetDirtyPageRing(null_dp);
             }

@@ -433,6 +433,7 @@ public:
                               TranslateSpanFn translate_span = nullptr, bool exact_size = false);
     uint32_t TestCountGwSsbosCovering(uint64_t gva) const;
     uint32_t TestReadSsboPoolU32(uint64_t hva) const;
+    bool TestWasCpuRangeDirtySince(uint64_t cpu_va, uint64_t sz, uint32_t since_frame) const;
     bool TestShrinkReplaySsbo(uint64_t gva, uint32_t bytes);
     void TestSeedGwSsboGpuWord(uint64_t gva, uint32_t word_idx, uint32_t val);
     bool TestGetSsboWordShadow(uint64_t gva, uint32_t word_idx,

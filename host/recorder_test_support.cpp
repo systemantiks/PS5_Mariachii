@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "gpu/parallel_recorder.h"
+#include "gpu/recorder_buffers_inl.h"
+#include "gpu/recorder_jobs_inl.h"
 
 namespace mariachii::gpu {
 
@@ -29,6 +31,10 @@ uint32_t ParallelRecorder::TestCountGwSsbosCovering(uint64_t gva) const {
         }
     }
     return cnt;
+}
+
+bool ParallelRecorder::TestWasCpuRangeDirtySince(uint64_t cpu_va, uint64_t sz, uint32_t since_frame) const {
+    return WasCpuRangeDirtySince(cpu_va, sz, since_frame);
 }
 
 uint32_t ParallelRecorder::TestReadSsboPoolU32(uint64_t hva) const {

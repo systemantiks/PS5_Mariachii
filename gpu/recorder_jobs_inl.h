@@ -80,6 +80,9 @@ inline bool ParallelRecorder::WasCpuRangeDirtySince(uint64_t cpu_va, uint64_t sz
     const uint32_t cur_didx = cur_dirty_ring_idx_.load(std::memory_order_relaxed) & 3u;
     const uint8_t* dp_next = dirty_ring_[(cur_didx + 1u) & 3u];
     if (dp_next != nullptr && cpu::IsGuestDirtyPageRange(dp_next, cpu_va, sz)) return true;
+    // The table from two frames ago joins the unit history only after this frame is submitted.
+    const uint8_t* dp_two_back = dirty_ring_[(cur_didx + 2u) & 3u];
+    if (dp_two_back != nullptr && cpu::IsGuestDirtyPageRange(dp_two_back, cpu_va, sz)) return true;
     const uint64_t u0 = cpu_va >> (cpu::kDirtyPageShift + 2u);
     const uint64_t u1 = end_va >> (cpu::kDirtyPageShift + 2u);
     if ((u1 - u0) + 1ull >= kUnitDirtyFrameEntries) return true;
