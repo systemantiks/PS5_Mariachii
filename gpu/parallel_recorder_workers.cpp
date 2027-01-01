@@ -179,7 +179,9 @@ void ParallelRecorder::JoinWorkerJob(uint32_t worker_count) {
     cpu_trace::Span wait(cpu_trace::Work::WaitWorker, worker_count);
     completed_workers_.Finish();
     const uint32_t sm = HOT_PARAM(stage2_spin_mode);
-    const uint32_t spin_limit = (sm == 1u) ? 0u : ((sm == 2u) ? 24576u : 8192u);
+    uint32_t spin_limit = (sm == 1u) ? 0u : ((sm == 2u) ? 24576u : 8192u);
+    // A sleeping coordinator adds its own wake-up to the time the guest waits.
+    if (const uint32_t window = snap_window_.Steps(); window > spin_limit) spin_limit = window;
     uint32_t spins = 0u;
     while (completed_workers_.Count() < worker_count) {
         if (spins < spin_limit) {
@@ -1199,6 +1201,9 @@ void ParallelRecorder::WorkerLoop(Worker& w) {
                 _mm_pause();
                 ep = job_epoch_.load(std::memory_order_acquire);
             }
+            // Inside a snapshot window the next dispatch is imminent and the guest
+            // is blocked on it, so stay awake instead of paying a wake-up per job.
+            if (ep == seen_epoch) ep = snap_window_.Spin(job_epoch_, seen_epoch);
             if (ep == seen_epoch) {
                 pthread_mutex_lock(&worker_mtx_);
                 workers_sleeping_.fetch_add(1, std::memory_order_seq_cst);

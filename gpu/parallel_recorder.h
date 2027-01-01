@@ -364,6 +364,9 @@ public:
     void RunParallelFor(uint32_t count, ParallelForFn fn, void* user);
     void RunParallelExact(uint32_t count, uint32_t max_workers, ParallelForFn fn, void* user);
     bool TryRunParallelForExact(uint32_t count, uint32_t max_workers, ParallelForFn fn, void* user);
+    // Brackets the work the presenting guest thread waits for. Scheduling only.
+    void OpenSnapshotWindow() { snap_window_.Open(HOT_PARAM(snapshot_spin_steps)); }
+    void CloseSnapshotWindow() { snap_window_.Close(); }
     // The caller may reserve vertex spans between these calls. Keep pipeline IDs,
     // the uniform ring and guest mappings stable until all readers have joined.
     void BeginConstantSnapshot(const std::vector<DrawPacket>& draws, std::vector<DrawResources>& resources,

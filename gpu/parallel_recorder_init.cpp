@@ -684,6 +684,7 @@ bool ParallelRecorder::Init(VkContext* ctx, uint64_t program_id) {
     job_epoch_.store(0u, std::memory_order_relaxed);
     active_workers_.store(0u, std::memory_order_relaxed);
     stop_workers_.store(false, std::memory_order_relaxed);
+    snap_window_.Close();
     for (uint32_t i = 0; i < kMaxWorkers; ++i) {
         Worker& w = workers_[i];
         w.owner = this;

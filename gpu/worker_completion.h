@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <immintrin.h>
 #include <pthread.h>
 
 namespace mariachii::gpu {
@@ -52,6 +53,31 @@ private:
     alignas(64) std::atomic<uint32_t> state_{0};
     pthread_mutex_t mutex_{};
     pthread_cond_t done_{};
+};
+
+// Pause-step budget for workers that stay awake between the dispatches of
+// one snapshot window. Zero is closed. Only the coordinator opens and closes.
+class SnapshotSpinWindow {
+public:
+    void Open(uint32_t steps) { steps_.store(steps, std::memory_order_release); }
+    void Close() { steps_.store(0u, std::memory_order_release); }
+    uint32_t Steps() const { return steps_.load(std::memory_order_relaxed); }
+
+    // Returns the first ticket that differs from seen. Returns seen once the
+    // budget is spent or the window closes, and the caller sleeps as usual.
+    uint64_t Spin(const std::atomic<uint64_t>& ticket, uint64_t seen) const {
+        const uint32_t budget = Steps();
+        for (uint32_t step = 0u; step < budget; ++step) {
+            _mm_pause();
+            const uint64_t now = ticket.load(std::memory_order_acquire);
+            if (now != seen) return now;
+            if ((step & 63u) == 63u && Steps() == 0u) break;
+        }
+        return seen;
+    }
+
+private:
+    alignas(64) std::atomic<uint32_t> steps_{0};
 };
 
 } // namespace mariachii::gpu

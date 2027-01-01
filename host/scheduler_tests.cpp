@@ -436,11 +436,52 @@ void TestWorkerCompletion() {
     for (auto& worker : workers) worker.join();
 }
 
+void TestSnapshotSpinWindow() {
+    mariachii::gpu::SnapshotSpinWindow window;
+    std::atomic<uint64_t> ticket{8};
+
+    // Closed: an idle worker goes straight to its sleep path.
+    CHECK(window.Steps() == 0u);
+    CHECK(window.Spin(ticket, 8) == 8u);
+
+    // Open: a ticket published before the call is returned at once.
+    window.Open(1u << 20);
+    CHECK(window.Steps() == (1u << 20));
+    CHECK(window.Spin(ticket, 0) == 8u);
+
+    // A spent budget hands the worker back to its sleep path.
+    window.Open(256u);
+    CHECK(window.Spin(ticket, 8) == 8u);
+
+    // A dispatch ends the spin with the new ticket.
+    window.Open(UINT32_MAX);
+    std::thread dispatcher([&] {
+        std::this_thread::yield();
+        ticket.store(16, std::memory_order_seq_cst);
+    });
+    CHECK(window.Spin(ticket, 8) == 16u);
+    dispatcher.join();
+
+    // Closing releases a spinning worker without a dispatch.
+    std::atomic<bool> spinning{false};
+    uint64_t seen_after_close = 0;
+    std::thread worker([&] {
+        spinning.store(true, std::memory_order_release);
+        seen_after_close = window.Spin(ticket, 16);
+    });
+    while (!spinning.load(std::memory_order_acquire)) std::this_thread::yield();
+    window.Close();
+    worker.join();
+    CHECK(seen_after_close == 16u);
+    CHECK(window.Steps() == 0u);
+}
+
 } // namespace
 
 int main() {
     TestFlushedSubmissions();
     TestWorkerCompletion();
+    TestSnapshotSpinWindow();
     TestSampledSafepoints();
     TestAffinityTopology();
     TestLptChunkBalancer();

@@ -176,6 +176,7 @@ void ParallelRecorder::ResolveDrawTextures(const uint8_t* fastmem_base,
                                            GuestSnapDoneFn on_post_drain_ready,
                                            const std::vector<OcclusionQueryOp>* occ_queries) {
     if (!initialized_ || !fastmem_base || !translate_va) return;
+    OpenSnapshotWindow();
     g_bt_scratch.Clear();
     struct ScopedSpanTs {
         TranslateSpanWorkerFn* slot;
@@ -2221,6 +2222,7 @@ void ParallelRecorder::ResolveDrawTextures(const uint8_t* fastmem_base,
     // All per-frame guest RAM reads and pending_ssbo_readback_[fslot] classification (needed by
     // PublishFrameSemaphores) are complete — wake PresentClientBuffer BEFORE vkQueueSubmit(upload_cb_).
     const uint64_t t_snap = TexProfNowNs();
+    CloseSnapshotWindow();
     if (on_guest_snap_done != nullptr) {
         on_guest_snap_done(user);
     }

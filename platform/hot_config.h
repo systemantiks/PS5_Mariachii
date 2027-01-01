@@ -36,6 +36,9 @@ struct alignas(64) HotConfig {
     uint32_t binding_plan_cache = 1u;
     uint32_t defer_image_views = 1u;
     uint32_t stage1_early_prefix = 1u;
+    // Pause steps an idle Stage 2 helper spins between dispatches while the presenting
+    // guest thread waits for the frame snapshot. 0 sleeps right after the short spin.
+    uint32_t snapshot_spin_steps = 65536u;
 
     // W4 Memory / Residency
     uint32_t tex_vram_soft_mib = 2750u;
@@ -351,7 +354,7 @@ public:
                k == "async_present" || k == "pacing_headroom_us" ||
                k == "stage2_chunk_draws" || k == "stage2_workers" ||
                k == "stage2_spin_mode" || k == "probe_compute_sync" || k == "binding_plan_cache" || k == "defer_image_views" ||
-               k == "stage1_early_prefix" ||
+               k == "stage1_early_prefix" || k == "snapshot_spin_steps" ||
                k == "tex_vram_soft_mib" || k == "tex_vram_hard_mib" ||
                k == "tex_vram_cap_mib" || k == "tex_reap_pace" || k == "tex_warm_sources" ||
                k == "dm_pressure_low_mib" || k == "dm_pressure_high_mib" ||
@@ -488,6 +491,7 @@ public:
                 "\"pacing_headroom_us\":%d,"
                 "\"stage2_chunk_draws\":%u,\"stage2_workers\":%u,\"stage2_spin_mode\":%u,\"probe_compute_sync\":%u,"
                 "\"binding_plan_cache\":%u,\"defer_image_views\":%u,\"stage1_early_prefix\":%u,"
+                "\"snapshot_spin_steps\":%u,"
                 "\"tex_vram_soft_mib\":%u,\"tex_vram_hard_mib\":%u,\"tex_vram_cap_mib\":%u,"
                 "\"tex_reap_pace\":%u,\"tex_warm_sources\":%u,\"dm_pressure_low_mib\":%u,\"dm_pressure_high_mib\":%u,"
                 "\"prefetch_max_units\":%u,\"rt_retire_grace_frames\":%u,"
@@ -526,6 +530,7 @@ public:
                 c.pacing_headroom_us,
                 c.stage2_chunk_draws, c.stage2_workers, c.stage2_spin_mode, c.probe_compute_sync,
                 c.binding_plan_cache, c.defer_image_views, c.stage1_early_prefix,
+                c.snapshot_spin_steps,
                 c.tex_vram_soft_mib, c.tex_vram_hard_mib, c.tex_vram_cap_mib,
                 c.tex_reap_pace, c.tex_warm_sources, c.dm_pressure_low_mib, c.dm_pressure_high_mib,
                 c.prefetch_max_units, c.rt_retire_grace_frames,
@@ -667,6 +672,7 @@ private:
         if (k == "binding_plan_cache") return ParseU32(v, 0u, 1u, &c.binding_plan_cache, err, k.c_str());
         if (k == "defer_image_views") return ParseU32(v, 0u, 1u, &c.defer_image_views, err, k.c_str());
         if (k == "stage1_early_prefix") return ParseU32(v, 0u, 1u, &c.stage1_early_prefix, err, k.c_str());
+        if (k == "snapshot_spin_steps") return ParseU32(v, 0u, 1048576u, &c.snapshot_spin_steps, err, k.c_str());
 
         if (k == "tex_vram_soft_mib") return ParseU32(v, 512u, 4096u, &c.tex_vram_soft_mib, err, k.c_str());
         if (k == "tex_vram_hard_mib") return ParseU32(v, 512u, 4096u, &c.tex_vram_hard_mib, err, k.c_str());

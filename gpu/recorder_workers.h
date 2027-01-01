@@ -268,6 +268,7 @@ protected:
     std::vector<uint32_t> vol_cube_slots_;
     std::atomic<uint64_t> job_epoch_{0};
     WorkerCompletion completed_workers_;
+    SnapshotSpinWindow snap_window_;
     std::atomic<uint32_t> workers_sleeping_{0};
     std::atomic<bool> stop_workers_{false};
     pthread_mutex_t worker_mtx_ = PTHREAD_MUTEX_INITIALIZER;

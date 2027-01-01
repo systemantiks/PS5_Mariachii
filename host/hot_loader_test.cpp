@@ -445,6 +445,13 @@ bool TestValidationAndConfigTelemetry(const std::vector<uint8_t>& valid_obj) {
     CHECK(HotConfigManager::IsKnownKey("pso_tier0_fast") && snap.pso_tier0_fast == 0u);
     CHECK(HotConfigManager::IsKnownKey("pso_tier0_min_kib") && kDefaultHotConfig.pso_tier0_min_kib == 0u &&
           snap.pso_tier0_min_kib == 48u);
+    CHECK(HotConfigManager::IsKnownKey("snapshot_spin_steps"));
+    CHECK(kDefaultHotConfig.snapshot_spin_steps == 65536u && snap.snapshot_spin_steps == 65536u);
+    CHECK(!cfg.StageTransaction({{"snapshot_spin_steps", "1048577"}}, &cerr));
+    CHECK(cfg.StageTransaction({{"snapshot_spin_steps", "0"}}, &cerr));
+    CHECK(cfg.CommitAtFrameBoundary(51u, &aff));
+    CHECK(cfg.ActiveSnapshot().snapshot_spin_steps == 0u);
+    CHECK(cfg.FormatJson().find("\"snapshot_spin_steps\":0,") != std::string::npos);
 
     cfg.RecordAffinityApplied();
     cfg.RecordJitInvalidate(2u, 77ull, 4096ull);
@@ -498,6 +505,7 @@ bool TestValidationAndConfigTelemetry(const std::vector<uint8_t>& valid_obj) {
     CHECK(cfg.StageRestoreBaseline());
     CHECK(cfg.CommitAtFrameBoundary(51u, &aff));
     CHECK(cfg.ActiveSnapshot().stage2_chunk_draws == kDefaultHotConfig.stage2_chunk_draws);
+    CHECK(cfg.ActiveSnapshot().snapshot_spin_steps == kDefaultHotConfig.snapshot_spin_steps);
     CHECK(cfg.RollbackDepth() == 0u);
     return true;
 }

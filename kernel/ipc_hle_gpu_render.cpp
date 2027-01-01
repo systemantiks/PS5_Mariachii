@@ -116,6 +116,8 @@ void IpcHle::RenderSealedFrame() {
         auto& dresources = frame.resources;
         const uint64_t tvb0 = platform::NowNs();
         timeline::Set(pres_num, timeline::VertexBegin, tvb0);
+        // The presenting guest thread is blocked until the snapshot below completes.
+        recorder_->OpenSnapshotWindow();
         recorder_->BeginDirtyPageSnapshot();
         auto& vtx_ring = recorder_->VtxRing();
         const size_t kStaticBankSize = (vtx_ring.Capacity() >= 448ull * 1024 * 1024)
@@ -1832,6 +1834,7 @@ void IpcHle::RenderSealedFrame() {
             } : nullptr,
             &frame.queries);
         // An uninitialized recorder can return without consuming the job.
+        recorder_->CloseSnapshotWindow();
         if (!geometry_published) publish_geometry();
         // If ResolveDrawTextures newly promoted a layered 3D volume target, re-resolve pipelines for
         // passes whose depth attachment format changed (e.g. D32S8 -> UNDEFINED on Frame 1).
