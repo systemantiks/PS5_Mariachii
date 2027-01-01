@@ -13,10 +13,9 @@ if command -v ccache >/dev/null 2>&1; then
     launcher_args=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 fi
 
-# Turn the cache on in a build tree that was configured without it.
-use_ccache_in() {
-    local dir=$1
-    [[ ${#launcher_args[@]} -gt 0 && -f "$dir/CMakeCache.txt" ]] || return 0
-    grep -q '^CMAKE_CXX_COMPILER_LAUNCHER:' "$dir/CMakeCache.txt" && return 0
-    cmake "${launcher_args[@]}" "$dir" >/dev/null
+# True for a configured build tree that does not use the cache yet.
+ccache_missing_in() {
+    local cache=$1/CMakeCache.txt
+    [[ ${#launcher_args[@]} -gt 0 && -f "$cache" ]] || return 1
+    ! grep -q '^CMAKE_CXX_COMPILER_LAUNCHER:' "$cache"
 }

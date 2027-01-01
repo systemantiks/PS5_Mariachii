@@ -14,10 +14,10 @@ mode=${1:?build|test|run}
 shift
 jobs=${JOBS:-4}
 
-if [[ -f build-host/build.ninja ]]; then
-    use_ccache_in build-host
-else
+if [[ ! -f build-host/build.ninja ]]; then
     cmake -S host -B build-host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "${launcher_args[@]}"
+elif ccache_missing_in build-host; then
+    cmake "${launcher_args[@]}" build-host > /dev/null
 fi
 
 case "$mode" in

@@ -16,19 +16,24 @@ jobs=${JOBS:-4}
 export MARIACHII_DISPLAY_VERSION="$label" MARIACHII_TESTER_BUILD=0 PS5_PGO=off JOBS="$jobs"
 export MARIACHII_DIST_DIR="/build/PS5_Mariachii/dist/$VARIANT"
 case "$VARIANT" in
-public)
-    bdir=build/ps5-public
-    use_ccache_in "$bdir"
-    MARIACHII_PUBLIC_BUILD=1 MARIACHII_SHADER_CHECK_MODE=validate ./tools/build.sh -j"$jobs"
-    ;;
-dev)
-    bdir=build/ps5
-    use_ccache_in "$bdir"
-    MARIACHII_PUBLIC_BUILD=0 ./tools/build.sh -j"$jobs"
-    ;;
+public) bdir=build/ps5-public ;;
+dev) bdir=build/ps5 ;;
 *)
     echo "unknown VARIANT $VARIANT" >&2
     exit 2
+    ;;
+esac
+# tools/build.sh configures on every run and needs its own environment to do so,
+# so the launcher is only recorded here; a fresh tree takes it from the environment.
+if ccache_missing_in "$bdir"; then
+    printf '%s\n' 'CMAKE_C_COMPILER_LAUNCHER:STRING=ccache' 'CMAKE_CXX_COMPILER_LAUNCHER:STRING=ccache' >> "$bdir/CMakeCache.txt"
+fi
+case "$VARIANT" in
+public)
+    MARIACHII_PUBLIC_BUILD=1 MARIACHII_SHADER_CHECK_MODE=validate ./tools/build.sh -j"$jobs"
+    ;;
+dev)
+    MARIACHII_PUBLIC_BUILD=0 ./tools/build.sh -j"$jobs"
     ;;
 esac
 title=$(python3 -B tools/package_homebrew.py --title-id)
