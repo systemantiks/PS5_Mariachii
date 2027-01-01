@@ -526,6 +526,7 @@ void QuickSession::Release(unsigned rate, unsigned steps) {
         if (!menu_.preparing_replay || !menu_.replay_progress) ipc_.ApplyStepInput(menu_.SelectedInputs());
 #endif
     }
+    ipc_.SetTargetFrameRate(menu_.TargetFps());
     ipc_.ReleaseDisplay(rate, !step && menu_.speed == Rate::Unlimited, steps);
     if (step && !ipc_.StepPending()) {
         // An unclaimed step must never turn into an unbounded resume.

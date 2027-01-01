@@ -578,7 +578,7 @@ void AllControls() {
     m.Change(Page::Main, 8);
     Check(tap(cross) == Action::Screenshot, "main capture row");
     tap(tools);
-    Check(m.page == Page::Tools && m.Count() == 8 && tap(cross) == Action::Advance, "one frame from Tools");
+    Check(m.page == Page::Tools && m.Count() == 9 && tap(cross) == Action::Advance, "one frame from Tools");
     m.shots = 8;
     m.Change(Page::Tools, 2);
     tap(cross);
@@ -599,6 +599,17 @@ void AllControls() {
         tap(right);
         Check(m.sleep == i % 4, "inactivity timer");
     }
+    tap(down);
+    Check(m.focus == 7 && m.pace == Pace::Game && !m.TargetFps(), "the game sets its own frame rate by default");
+    m.dirty = false;
+    for (unsigned fps : {30u, 60u, 120u, 0u}) {
+        tap(right);
+        Check(m.TargetFps() == fps, "target frame rate choices");
+    }
+    tap(left);
+    Check(m.pace == Pace::Fps120 && m.TargetFps() == 120, "target frame rate wraps backwards");
+    tap(cross);
+    Check(m.pace == Pace::Game && !m.dirty, "target frame rate lasts for the session only");
     tap(down);
     tap(cross);
     Check(m.page == Page::Help, "Tools help");

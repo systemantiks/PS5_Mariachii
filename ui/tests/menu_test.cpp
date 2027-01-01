@@ -2238,6 +2238,12 @@ void TestQuickMenu(Surface& surface, ui::UiRenderer& r, const char* art = nullpt
     m.report_note.clear();
 #endif
     draw(Page::Map, 1, "quick_map");
+    const auto timer_row = draw(Page::Tools, 6, "quick_timer");
+    const auto pace_row = draw(Page::Tools, 7, "quick_pace");
+    Require(pace_row != timer_row, "target frame rate row with its benchmark note");
+    m.pace = Pace::Fps120;
+    Require(draw(Page::Tools, 7, "quick_pace_120") != pace_row, "the chosen target frame rate is shown");
+    m.pace = Pace::Game;
     if (!surface.output.empty()) {
         draw(Page::Tools, 0, "quick_tools");
         draw(Page::Motion, 1, "quick_motion");

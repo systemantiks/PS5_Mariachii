@@ -71,6 +71,10 @@ python3 tools/hot_lab.py ps5-fat off         # releases all DM ballast & frees t
 python3 tools/hot_lab.py ab --name exp_fat --set dm_park_under_mib=5120 --ps5-fat --aba --loops 2
 python3 tools/hot_lab.py soft-restart --cold-cache --ps5-fat   # mandatory Cold-Cache Fat/Slim Acceptance Gate restart
 
+# Target frame rate (the quick menu's Tools row, set remotely; 0 hands the choice back to the menu)
+python3 tools/hot_lab.py set pace_target_fps=60   # 30 | 60 | 120: pace the guest at that rate whatever it asks for
+python3 tools/hot_lab.py set pace_target_fps=0
+
 # Cold-Cache Acceptance Gate helpers (wipes shader/PSO/JIT/RomFS caches via FTP LIST while preserving save/ & config.ini)
 python3 tools/hot_lab.py clear-caches --dry-run
 python3 tools/hot_lab.py clear-caches

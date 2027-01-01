@@ -458,6 +458,10 @@ void Painter::Foot() {
         Text(mid, y, "Loading is locked to protect your saves", 15, ink, M, 422);
         return;
     }
+    if (m.page == Page::Tools && m.focus == 7) {
+        Text(mid, y, "For benchmarking · Game speed may change", 15, ink, M, 422);
+        return;
+    }
     if (m.page == Page::Assign) {
         Text(mid, y, "Press a button   ·   Touchpad to cancel", 14, H(0x6b4441), M);
         return;
@@ -875,16 +879,17 @@ void Painter::Delivery() {
 #endif
 void Painter::More() {
     Row(0, 202, Next, "Advance One Frame", "1 frame");
-    Rule(239);
-    Row(1, 276, Focus, "Photo Mode", {}, false, true);
-    Row(2, 336, Photo, "Gallery", std::to_string(m.shots) + (m.shots == 1 ? " shot" : " shots"), false, true);
-    Row(3, 396, Gyro, "Motion & Rumble", {}, false, true);
-    Rule(433);
-    Row(4, 470, Speed, "Hold to Fast Forward", Yes(m.prefs.hold_speed), true);
-    Row(5, 530, Play, "Quick Resume", !m.StatesAvailable() ? "Unavailable" :
+    Rule(237);
+    Row(1, 272, Focus, "Photo Mode", {}, false, true);
+    Row(2, 326, Photo, "Gallery", std::to_string(m.shots) + (m.shots == 1 ? " shot" : " shots"), false, true);
+    Row(3, 380, Gyro, "Motion & Rumble", {}, false, true);
+    Rule(415);
+    Row(4, 450, Speed, "Hold to Fast Forward", Yes(m.prefs.hold_speed), true);
+    Row(5, 504, Play, "Quick Resume", !m.StatesAvailable() ? "Unavailable" :
         m.CanRestore() ? Yes(m.QuickResume()) : "Protected", m.CanRestore());
-    Row(6, 590, Moon, "Sleep Timer", kSleep[m.sleep], true);
-    Row(7, 650, Help, "Controls & Shortcuts", {}, false, true);
+    Row(6, 558, Moon, "Sleep Timer", kSleep[m.sleep], true);
+    Row(7, 612, Clock, "Target Frame Rate", kPaces[int(m.pace)], true);
+    Row(8, 666, Help, "Controls & Shortcuts", {}, false, true);
 }
 
 void Painter::Button(int id, float y, int icon, const std::string& label, bool danger) {

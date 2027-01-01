@@ -26,6 +26,7 @@ A pure user-space HLE SVC on Zen 2 should take **200–500 ns**, not 3.2 µs:
 
 - Wrap **both** `CLOCK_MONOTONIC` and `CLOCK_REALTIME` (anchored to the kernel clock once per second, never stepping backward) so no library, service, or RADV path ever pays the 826 ns `clock_gettime` syscall.
 - Guest `CNTPCT_EL0` reads `rdtsc` inline inside JIT code.
+- **Target frame rate (`kernel/frame_pace.h`, quick menu → Tools, dev `pace_target_fps`):** a benchmark control that replaces the cadence a guest presents at (its swap interval and refresh request) with 30, 60 or 120 frames per second. Guests are paced in vsync ticks, so 30 and 60 only change how many ticks a frame is held for, and 120 also runs the vsync ticker at two ticks per display period. The guest clock, audio rate and reported display refresh never change, so a title that steps its simulation once per frame changes speed while its audio does not. On a 59.94 Hz output a 120 target renders every frame and flips one per refresh; on a 119.88 Hz output it flips on every vblank. A frame that misses its tick is paced as soon as it is ready and is never skipped.
 
 ## 3. Zen 2 CPU Isolation & Deadline-Aware Scheduling
 

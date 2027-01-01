@@ -110,7 +110,7 @@ int Menu::Count() const {
         return 10;
 #endif
     case Page::Tools:
-        return 8;
+        return 9;
     case Page::Save:
     case Page::Load:
         return kSlots;
@@ -394,6 +394,10 @@ bool Menu::Adjust(int by) {
             sleep = Wrap(sleep + by, 4);
             persist = false;
             break;
+        case 7:
+            pace = Pace(Wrap(int(pace) + by, 4));
+            persist = false;
+            break;
         default:
             return false;
         }
@@ -619,7 +623,7 @@ void Menu::Activate() {
         case 3:
             Push(Page::Motion);
             break;
-        case 7:
+        case 8:
             Push(Page::Help);
             break;
         default:

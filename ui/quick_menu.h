@@ -105,12 +105,17 @@ struct StepInput {
 enum class Cue { None, Move, Switch, Accept, Back, Saved, Error, Open };
 enum class Touch : uint8_t { Off, Screen, Mouse };
 enum class Rate : uint8_t { Normal, Twice, Triple, Unlimited };
+// Frame rate the game is paced at. A benchmark control: it lasts for the
+// session and changes pacing only, so some games change speed with it.
+enum class Pace : uint8_t { Game, Fps30, Fps60, Fps120 };
 enum class Filter : uint8_t { Original, Golden, Dusk, Mono };
 constexpr int kSlots = 6;
 constexpr unsigned kHoldMs = 900;
 constexpr unsigned kHoldSpeedMs = 350;
 constexpr unsigned kSleepMinutes[]{0, 15, 30, 60};
 constexpr const char* kRates[]{"Off", "2×", "3×", "Uncapped"};
+constexpr const char* kPaces[]{"Game default", "30 FPS", "60 FPS", "120 FPS"};
+constexpr unsigned kPaceFps[]{0, 30, 60, 120};
 constexpr const char* kTouches[]{"Off", "Touchscreen", "Switch 2 Mouse"};
 constexpr const char* kFilters[]{"Original", "Golden", "Dusk", "Monochrome"};
 constexpr const char* kShakes[]{"Off", "L3", "R3", "Triangle"};
@@ -211,6 +216,8 @@ public:
     Action confirm = Action::None;
     int focus = 0, previous = -1, slot = 0, binding = 0, picture = 0, gallery_page = 0, shots = 0;
     Rate speed{};
+    Pace pace{};
+    unsigned TargetFps() const { return kPaceFps[int(pace)]; }
     int sleep = 0;
     float tilt = 0, yaw = 0, pitch = 0;
     uint64_t time = 0, elapsed = 0, opened = 0, changed = 0, focused = 0, closing = 0, notified = 0;
