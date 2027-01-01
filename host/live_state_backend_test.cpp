@@ -1372,6 +1372,169 @@ int TestThreadStartupFailure(const std::string& root) {
 }
 #endif
 
+// A thread that loops on poll or select is paused inside that request almost
+// every time. Park one there, save through the session, then finish the same
+// request both after a resume and in a fresh instance.
+int TestSocketWaitCheckpoint(const std::string& root) {
+    ui::SaveStore saves(root, 11);
+    fs::create_directories(saves.LivePath());
+    constexpr uint64_t entry = 0x80000100u, block = 0x80020100u, data = 0x80021000u;
+    constexpr uint64_t control = 0x80031000u, buffer = 0x80032000u;
+    constexpr uint64_t timeout_ns = 400'000'000u;
+    // A guest thread polls from its own message buffer and is woken by a write.
+    // The main thread selects through a user buffer and runs out its timeout.
+    struct Case {
+        bool select, timed, main;
+    };
+    for (const Case wait : {Case{false, false, false}, Case{true, true, true}}) {
+        const auto path = root + (wait.select ? "/select.sol" : "/poll.sol");
+        uint64_t request = 0, input = 0, done = 0, issued = 0;
+        for (bool restore : {false, true}) {
+            auto mem = std::make_unique<memory::GuestMemory>();
+            auto jit = std::make_unique<cpu::A64Jit>();
+            auto kern = std::make_unique<kernel::Microkernel>();
+            auto stage1 = std::make_unique<gpu::Stage1FrontEnd>();
+            gpu::DeviceBumpBuffer ubo;
+            cpu::CpuState st{};
+            CHECK(SetupInstance(*mem, *jit, *kern, *stage1, ubo, st, root, 11));
+            LiveStateSession session;
+            CHECK(session.Init(*mem, *kern, st, nullptr, nullptr, root, 1, 11, 11));
+            auto& ipc = kern->Ipc();
+            // The caller stores stage 1 before its request, then the SVC result and stage 2.
+            auto* stage = reinterpret_cast<uint32_t*>(mem->FastmemBase() + block);
+            auto* ready = reinterpret_cast<uint64_t*>(mem->FastmemBase() + data);
+            auto at = [&] { return __atomic_load_n(stage, __ATOMIC_ACQUIRE); };
+            auto answered = [&] {
+                stage[1] = uint32_t(st.x[0]);
+                __atomic_store_n(stage, 2u, __ATOMIC_RELEASE);
+            };
+            auto finished = [&] {
+                for (int i = 0; i < 10000 && at() != 2; ++i) ::usleep(1000);
+                CHECK(at() == 2 && !stage[1] && *ready == done);
+                const auto reply = ReadCmifResp(reinterpret_cast<uint32_t*>(mem->FastmemBase() + request), false);
+                CHECK(!reply.rc && !reply.words[1] && reply.words[0] == unsigned(!wait.timed));
+                if (wait.timed) CHECK(ipc.GuestNowNs() - issued >= timeout_ns - 1'000'000u);
+                return 0;
+            };
+            std::string error;
+            if (restore) {
+                CHECK(session.PrepareLoad(path, &error) && session.RestoreFromFile(path, &error));
+                CHECK(at() != 0);
+                kern->ContinueLoadedWait(st);
+                if (wait.main) answered();
+                CHECK(!finished());
+            } else {
+                auto* msg = reinterpret_cast<uint32_t*>(mem->FastmemBase() + control);
+                std::strcpy(reinterpret_cast<char*>(msg), "sm:");
+                uint32_t sm = 0, name[2]{};
+                CHECK(!ipc.ConnectToNamedPort(&sm, control) && sm);
+                std::memcpy(name, "bsd:u", 5);
+                BuildCmifReq(msg, 1, name, 2);
+                CHECK(!ipc.SendSyncRequest(sm, control));
+                const auto bsd = ReadCmifResp(msg, false).move_h;
+                BuildCmifReq(msg, 12, nullptr, 0); // Accept yields a loopback descriptor.
+                CHECK(bsd && !ipc.SendSyncRequest(bsd, control));
+                const auto fd = ReadCmifResp(msg, false).words[0];
+                CHECK(fd && fd < 63);
+
+                cpu::CpuState ctl{};
+                request = wait.select ? buffer : st.tpidrro_el0;
+                if (!wait.main) {
+                    // x0 points at the block: stage, result, then x0..x2 of the request.
+                    const uint32_t program[]{
+                        0xaa0003f3u, // mov x19, x0
+                        0x52800021u, // mov w1, #1
+                        0x889ffe61u, // stlr w1, [x19]
+                        0xf9400660u, // ldr x0, [x19, #8]
+                        0xf9400a61u, // ldr x1, [x19, #16]
+                        0xf9400e62u, // ldr x2, [x19, #24]
+                        wait.select ? 0xd4000441u : 0xd4000421u, // svc #0x22 or #0x21 (SendSyncRequest)
+                        0xb9000660u, // str w0, [x19, #4]
+                        0x52800041u, // mov w1, #2
+                        0x889ffe61u, // stlr w1, [x19]
+                        0xd4000141u, // svc #0x0a (ExitThread)
+                    };
+                    std::memcpy(mem->FastmemBase() + entry, program, sizeof(program));
+                    ctl.svc_num = kernel::kSvcCreateThread;
+                    ctl.x[1] = entry;
+                    ctl.x[2] = block;
+                    ctl.x[3] = 0x8002d000u;
+                    ctl.x[4] = 30;
+                    ctl.x[5] = 1;
+                    CHECK(kern->HandleSvc(ctl) && !ctl.x[0]);
+                    if (!wait.select) request = kernel::Microkernel::kThreadTlsBaseVa + (ctl.x[1] & 0xffu) * 0x1000u;
+                }
+                const uint64_t regs[3]{wait.select ? request : bsd, 256, bsd};
+                const uint32_t args[]{wait.select ? fd + 1 : 1, wait.timed ? 400u : UINT32_MAX,
+                                      0, 0, 400000, 0, wait.timed ? 0u : 1u};
+                BuildCmifReq(reinterpret_cast<uint32_t*>(mem->FastmemBase() + request), wait.select ? 5 : 6,
+                             args, wait.select ? 7 : 2, false, 0, 0, 0, data, 8);
+                const uint64_t mask = uint64_t{1} << fd;
+                input = wait.select ? mask | 1u : uint64_t(fd) | (uint64_t{1} << 32);
+                done = wait.select ? (wait.timed ? 0 : mask) : (wait.timed ? input : input | (uint64_t{1} << 48));
+                *ready = input;
+
+                // Either the main thread's request or the dispatcher that parks it.
+                std::thread helper;
+                struct Join {
+                    kernel::Microkernel& kernel;
+                    std::thread& thread;
+                    ~Join() {
+                        if (!thread.joinable()) return;
+                        kernel.RequestStop();
+                        thread.join();
+                    }
+                } join{*kern, helper};
+                issued = ipc.GuestNowNs();
+                if (wait.main) {
+                    st.svc_num = wait.select ? kernel::kSvcSendSyncRequestWithUserBuffer : kernel::kSvcSendSyncRequest;
+                    std::memcpy(st.x, regs, sizeof(regs));
+                    __atomic_store_n(stage, 1u, __ATOMIC_RELEASE);
+                    helper = std::thread([&] {
+                        kern->HandleSvc(st);
+                        answered();
+                    });
+                } else {
+                    std::memcpy(stage + 2, regs, sizeof(regs));
+                    ctl.svc_num = kernel::kSvcStartThread;
+                    ctl.x[0] = ctl.x[1];
+                    CHECK(kern->HandleSvc(ctl) && !ctl.x[0]);
+                    for (int i = 0; i < 10000 && at() != 1; ++i) ::usleep(1000);
+                    CHECK(at() == 1);
+                }
+                // Stage 1 is stored just before the SVC. Retry until the pause lands inside the wait.
+                bool parked = false;
+                for (int attempt = 0; attempt < (wait.main ? 1 : 200) && !parked; ++attempt) {
+                    ::usleep(2000);
+                    kern->RequestPause();
+                    if (!wait.main) helper = std::thread([&] { kern->ParkDispatcher(st); });
+                    for (int i = 0; i < 5000 && !kern->TryFreeze(st); ++i) ::usleep(1000);
+                    parked = kern->Frozen() && kern->FrozenInBsdWait();
+                    if (parked || wait.main) break;
+                    kern->ResumeGuest();
+                    helper.join();
+                }
+                CHECK(parked && at() == 1);
+                if (!wait.timed) {
+                    // A write that lands while the waiter is parked must wake it exactly once.
+                    BuildCmifReq(msg, 24, &fd, 1);
+                    CHECK(!ipc.SendSyncRequest(bsd, control) && ReadCmifResp(msg, false).words[0] == 8);
+                }
+                CHECK(session.SaveToFile(path, {1, 2, {}}, &error));
+                // Saving leaves the request unanswered for the thread that still owns it.
+                CHECK(at() == 1 && *ready == input);
+                kern->ResumeGuest();
+                helper.join();
+                CHECK(!finished());
+            }
+            kern->Shutdown();
+            jit->Shutdown();
+            mem->Shutdown();
+        }
+    }
+    return 0;
+}
+
 int TestWithoutSaveTree(const std::string& root) {
     fs::create_directory(root);
     const auto slot = root + "/memory.sol";
@@ -2505,6 +2668,7 @@ int main(int argc, char** argv) {
         return local || usb;
     }
 #endif
+    if (argc == 2 && !std::strcmp(argv[1], "--socket-wait")) return TestSocketWaitCheckpoint(root + "/sockets");
     if (argc == 2 && !std::strcmp(argv[1], "--startup")) return TestLiveCycle(root + "/sessions", 1, true);
     if (argc == 2 && !std::strcmp(argv[1], "--fs-references")) return TestFsReferences(root);
     if (argc == 2 && !std::strcmp(argv[1], "--external-trees")) return TestExternalTrees(root);
@@ -2525,6 +2689,7 @@ int main(int argc, char** argv) {
     CHECK(TestInterruptedSlotLoad(root) == 0);
     CHECK(TestThreadStartupFailure(root + "/start") == 0);
 #endif
+    CHECK(TestSocketWaitCheckpoint(root + "/sockets") == 0);
     const int cycles = argc == 2 && !std::strcmp(argv[1], "--soak") ? 20 : 1;
     for (int i = 0; i < cycles; ++i) {
         const int profile = 1 + i % 2;
