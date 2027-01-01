@@ -1420,6 +1420,76 @@ int RunBatchCIpcSelfTest() {
         std::memset(fastmem.data() + out_va, 0xAA, 16);
         BC_CHECK(nv_ioctl(1u, ctrl_fd, 0xC010001Du, in_va, 16u, out_va, 16u) == 0u);
 
+        // Classic syncpt events: a wait on an unreached GPU syncpoint arms an event slot and returns Timeout
+        // at once with the event id; the QueryEvent handle of that slot fires when the syncpoint completes.
+        {
+            auto nv_query_event = [&](uint32_t event_id) -> uint32_t {
+                const uint32_t qargs[2] = {ctrl_fd, event_id};
+                BuildCmifReq(tls, 4u, qargs, 2u);
+                ipc->SendSyncRequest(nv_h, tls_va);
+                uint32_t outw[2]{}, ncopy = 0u, copies[8]{};
+                read_cmif_resp(tls, false, &rc, nullptr, &ncopy, copies, nullptr, outw, 2u);
+                return (rc == 0ull && outw[0] == 0u && ncopy == 1u) ? copies[0] : 0u;
+            };
+            auto ctrl_u32 = [&](uint32_t ioctl_id, uint32_t arg) -> uint32_t {
+                std::memcpy(fastmem.data() + in_va, &arg, 4);
+                return nv_ioctl(1u, ctrl_fd, ioctl_id, in_va, 4u, out_va, 4u);
+            };
+            auto ctrl_wait = [&](uint32_t ioctl_id, uint32_t sp, uint32_t thresh, uint32_t value) -> uint32_t {
+                const uint32_t req[4] = {sp, thresh, 100u, value};
+                std::memcpy(fastmem.data() + in_va, req, 16);
+                return nv_ioctl(1u, ctrl_fd, ioctl_id, in_va, 16u, out_va, 16u);
+            };
+            constexpr uint32_t kSp = 5u, kSlot = 3u, kValid = 0x10000000u;
+            BC_CHECK(ctrl_u32(0xC004001Fu, kSlot) == 0u); // ALLOC_EVENT
+            const uint32_t ev = nv_query_event(kValid | kSlot);
+            BC_CHECK(ev != 0u);
+
+            // WAIT_EVENT_EX arms the caller's slot and reports its legacy event id.
+            last_signaled_ev = 0u;
+            BC_CHECK(ctrl_wait(0xC010001Eu, kSp, 7u, kSlot) == 0x5u);
+            BC_CHECK(ReadU32(fastmem.data() + out_va + 12u) == (kSlot | (kSp << 4)));
+            ipc->TestAdvanceGpuSyncpt(kSp, 6u);
+            BC_CHECK(last_signaled_ev == 0u);
+            ipc->TestAdvanceGpuSyncpt(kSp, 7u);
+            BC_CHECK(last_signaled_ev == ev);
+            BC_CHECK(nv_query_event(kSlot | (kSp << 4)) == ev); // both event id spellings name one event
+
+            // A reached threshold succeeds and reports the syncpoint value.
+            BC_CHECK(ctrl_wait(0xC010001Eu, kSp, 7u, kSlot) == 0u);
+            BC_CHECK(ReadU32(fastmem.data() + out_va + 12u) == 7u);
+
+            // CLEAR_EVENT_WAIT and FREE_EVENT disarm a pending wait.
+            last_signaled_ev = 0u;
+            BC_CHECK(ctrl_wait(0xC010001Eu, kSp, 9u, kSlot) == 0x5u);
+            BC_CHECK(ctrl_u32(0xC004001Cu, kValid | kSlot) == 0u);
+            ipc->TestAdvanceGpuSyncpt(kSp, 9u);
+            BC_CHECK(last_signaled_ev == 0u);
+            BC_CHECK(ctrl_wait(0xC010001Eu, kSp, 11u, kSlot) == 0x5u);
+            BC_CHECK(ctrl_u32(0xC0040020u, kSlot) == 0u);
+            ipc->TestAdvanceGpuSyncpt(kSp, 11u);
+            BC_CHECK(last_signaled_ev == 0u);
+
+            // WAIT_EVENT picks the slot itself and reports it in the current event id format.
+            BC_CHECK(ctrl_wait(0xC010001Du, 6u, 2u, 0u) == 0x5u);
+            const uint32_t picked = ReadU32(fastmem.data() + out_va + 12u);
+            BC_CHECK((picked & kValid) != 0u && ((picked >> 16) & 0xFFFu) == 6u && (picked & 0xFFFFu) < 64u);
+            const uint32_t picked_ev = nv_query_event(picked);
+            BC_CHECK(picked_ev != 0u && picked_ev != ev);
+            ipc->TestAdvanceGpuSyncpt(6u, 2u);
+            BC_CHECK(last_signaled_ev == picked_ev);
+
+            // FREE_EVENT_BATCH takes a 64-bit slot mask.
+            last_signaled_ev = 0u;
+            BC_CHECK(ctrl_wait(0xC010001Du, 6u, 4u, 0u) == 0x5u);
+            const uint64_t all_slots = ~0ull;
+            std::memcpy(fastmem.data() + in_va, &all_slots, 8);
+            BC_CHECK(nv_ioctl(1u, ctrl_fd, 0x40080021u, in_va, 8u, 0ull, 0ull) == 0u);
+            ipc->TestAdvanceGpuSyncpt(6u, 4u);
+            BC_CHECK(last_signaled_ev == 0u);
+            BC_CHECK(ctrl_u32(0xC004001Fu, 64u) == 0x4u); // slot out of range
+        }
+
         const uint32_t nvmap_fd = nv_open("/dev/nvmap");
         const uint32_t as_fd = nv_open("/dev/nvhost-as-gpu");
 

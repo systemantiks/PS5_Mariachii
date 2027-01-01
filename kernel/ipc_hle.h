@@ -313,6 +313,7 @@ public:
     size_t TestCompactGpuMaps() { return CompactGpuMaps(); }
     void TestPumpAudOut(uint32_t stereo_frames) { PumpAudOut(stereo_frames); }
     uint32_t TestAudOutChannels() const { return audout_last_channels_; }
+    void TestAdvanceGpuSyncpt(uint32_t sp, uint32_t val) { AdvanceCompletedGpuSyncpt(sp, val); }
 #endif
 
 private:
