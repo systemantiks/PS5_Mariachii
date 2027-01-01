@@ -120,6 +120,7 @@ add_library(mariachii_host_core STATIC
     "${MARIACHII_ROOT}/shader/spirv_builder.cpp"
     "${MARIACHII_ROOT}/shader/nx2_sass_compiler.cpp"
     "${MARIACHII_ROOT}/shader/spirv_cache.cpp"
+    "${MARIACHII_ROOT}/shader/launch_shader_prep.cpp"
     "${MARIACHII_ROOT}/shader/compiler_registry.cpp"
     "${MARIACHII_ROOT}/shader/heap_access.cpp"
     ${MARIACHII_NATIVE_SOURCES}
@@ -877,6 +878,10 @@ add_executable(mariachii-shader-sign-mod shader_sign_mod_test.cpp)
 target_include_directories(mariachii-shader-sign-mod PRIVATE "${MARIACHII_ROOT}")
 target_link_libraries(mariachii-shader-sign-mod PRIVATE mariachii_host_core)
 add_test(NAME mariachii_shader_sign_mod_test COMMAND mariachii-shader-sign-mod)
+add_executable(mariachii-launch-shaders launch_shaders_test.cpp)
+target_compile_options(mariachii-launch-shaders PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(mariachii-launch-shaders PRIVATE mariachii_host_core SPIRV-Tools)
+add_test(NAME mariachii_launch_shaders COMMAND mariachii-launch-shaders)
 add_executable(mariachii-maxwell-switch-i2f maxwell_switch_i2f_test.cpp)
 target_include_directories(mariachii-maxwell-switch-i2f PRIVATE "${MARIACHII_ROOT}")
 target_compile_options(mariachii-maxwell-switch-i2f PRIVATE -O2 -Wall -Wextra -Werror)
@@ -1169,7 +1174,9 @@ target_compile_definitions(mariachii-audren-oracle-test PRIVATE MARIACHII_HOST_B
 target_compile_options(mariachii-audren-oracle-test PRIVATE -O2 -Wall -Wextra -Werror -Wno-unused-parameter -fno-exceptions -fno-rtti)
 target_link_libraries(mariachii-audren-oracle-test PRIVATE mariachii_host_core)
 add_test(NAME mariachii_audren_oracle COMMAND mariachii-audren-oracle-test)
-set_tests_properties(mariachii_audren_oracle PROPERTIES TIMEOUT 15)
+# Resolve symbols before the child sets RLIMIT_AS. Under Rosetta a lazy
+# binding can otherwise require a new mapping after the cap is in force.
+set_tests_properties(mariachii_audren_oracle PROPERTIES TIMEOUT 15 ENVIRONMENT "LD_BIND_NOW=1")
 
 add_executable(mariachii-loader-compat-test
     "${CMAKE_CURRENT_SOURCE_DIR}/loader_compat_test.cpp"

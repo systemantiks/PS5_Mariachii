@@ -91,6 +91,12 @@ void TestGameDefaultIsUntouched() {
 }
 
 void TestTargetsOverrideTheGuest() {
+    Check(frame_pace::ReleaseFence(1, 1) == 0, "first single-interval frame has no predecessor");
+    Check(frame_pace::ReleaseFence(1, 0) == 0, "no release without an issued fence");
+    Check(frame_pace::Resolve(30, 1, 60).swap_interval == 2 && frame_pace::ReleaseFence(1, 7) == 6,
+          "forcing 30 preserves single-interval buffer overlap");
+    Check(frame_pace::Resolve(60, 2, 60).swap_interval == 1 && frame_pace::ReleaseFence(2, 8) == 8,
+          "forcing 60 cannot release a two-interval buffer early");
     for (uint32_t interval = 1; interval <= 4; ++interval) {
         for (uint32_t hz : {30u, 50u, 60u, 90u, 120u, 240u}) {
             for (uint32_t fps : {30u, 60u, 120u}) {

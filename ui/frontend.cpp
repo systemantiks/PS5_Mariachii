@@ -1031,7 +1031,7 @@ bool MariachiiFrontend::BackUpAfterPlay(UiRenderer* renderer, const MariachiiCon
 
 void MariachiiFrontend::PresentLoadingFrame(UiRenderer* r, const LaunchSelection& sel, const char* stage,
                                             float progress, float elapsed, const char* capture_path,
-                                            const char* detail) {
+                                            const char* detail, bool can_cancel) {
     if (!r || !r->IsReady()) return;
     const bool dark = sel.dark;
     const auto ink = Color::Hex(dark ? 0xf4f8ff : 0x132842);
@@ -1052,7 +1052,14 @@ void MariachiiFrontend::PresentLoadingFrame(UiRenderer* r, const LaunchSelection
     if (detail && detail[0]) {
         r->DrawText(960, 790, detail, 20, muted, false, TextAlign::Center, 752);
     }
-    if (sel.quit_hotkey < 5) {
+    if (can_cancel) {
+        const char* text = Words(sel.interface_language).cancel;
+        const float width = std::clamp(r->MeasureText(text, 23, true) + 104.f, 184.f, 640.f);
+        const float left = 960.f - width * .5f;
+        r->DrawRect(left, 865, width, 60, 30, ink.WithAlpha(.10f));
+        r->DrawIcon(UiIcon::Circle, left + 40, 895, 30, Color::Hex(0xf04662));
+        r->DrawText(left + 68, 879, text, 23, ink, true, TextAlign::Left, width - 88);
+    } else if (sel.quit_hotkey < 5) {
         const auto hint =
             std::string(Words(sel.interface_language).quick_hint) + " " +
             MariachiiConfig::QuitShortcut(sel.quit_hotkey, sel.interface_language);

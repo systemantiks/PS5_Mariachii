@@ -267,6 +267,10 @@ void TestConfiguration() {
     cfg.interface_language = InterfaceIndex("fr");
     cfg.anisotropy_mode = 2;
     cfg.dark = true;
+#ifndef MARIACHII_PUBLIC_BUILD
+    Require(!cfg.prepare_launch_shaders, "existing preferences keep launch compilation off");
+    cfg.prepare_launch_shaders = true;
+#endif
     Require(cfg.Save(path.c_str()), "save");
     FILE* saved = std::fopen(path.c_str(), "rb");
     Require(saved != nullptr, "read back preferences");
@@ -283,6 +287,12 @@ void TestConfiguration() {
                 !restored.download_artwork && restored.interface_language == InterfaceIndex("fr") && restored.CatalogLanguage() == 3 &&
                 restored.anisotropy_mode == 2,
             "restore");
+#ifndef MARIACHII_PUBLIC_BUILD
+    Require(restored.prepare_launch_shaders, "remember launch compilation");
+    write(path, "prepare_launch_shaders=1broken\n");
+    Require(restored.Load(path.c_str()) && !restored.prepare_launch_shaders, "reject invalid launch setting");
+    cfg.prepare_launch_shaders = false;
+#endif
     for (uint32_t id = 0; id < kAvatarCount; ++id) {
         cfg.avatar = id;
         Require(cfg.Save(path.c_str()) && restored.Load(path.c_str()) && restored.avatar == id,
@@ -1969,9 +1979,8 @@ void TestMenu(Surface& surface, ui::UiRenderer& renderer) {
     key(12);
     for (int i = 0; i < 3; ++i) key(12);
     key(0);
-    key(12);
-    key(12);
-    key(12);
+    // Artwork downloads stay at row five in development and public builds.
+    for (int i = 0; i < 5; ++i) key(13);
     shot(Page::Display, "downloads");
     key(0);
     Require(!cfg.download_artwork && cfg.show_logos && cfg.background_art, "offline artwork");
@@ -2501,7 +2510,7 @@ void TestQuickMenu(Surface& surface, ui::UiRenderer& r, const char* art = nullpt
                 "Circle cannot enter offline mode in closed tester build");
         tpress(0); // Cross accepts
         Require(!tcfg.offline && tcfg.downloads_explained, "Cross accepts notice while staying online");
-        // Navigate Settings -> Display (index 3), Up from row 0 wraps directly to Clear Artwork (row 6, no Offline row).
+        // In Settings -> Display, Up from row 0 wraps to Clear Artwork.
         for (int k : {9, 13, 13, 13, 0, 12}) tpress(k);
         Require(tmenu.Current() == ui::Page::Display, "on Display settings page");
         tmenu.Draw(r, tnow += .05f);

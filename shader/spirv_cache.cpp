@@ -1331,6 +1331,7 @@ struct StageRamCache::Impl {
     struct GfxPairEntry {
         std::vector<CachedEnvProbe> probes;
         Switch2GraphicsSpirvPair pair;
+        bool prepared = false;
     };
     struct MeshBundleEntry {
         std::vector<CachedEnvProbe> probes;
@@ -1449,37 +1450,45 @@ void StageRamCache::StoreFs(const SpirvKey128& key, const ExportMap& fs_reads, b
 }
 
 bool StageRamCache::LookupGfxPair(const SpirvKey128& key, const ShaderEnvContext* env_ctx,
-                                  Switch2GraphicsSpirvPair* out) {
+                                  Switch2GraphicsSpirvPair* out, bool* first_use) {
+    if (first_use) *first_use = false;
     MutexGuard lk(impl_->mtx);
     auto it = impl_->gfx_pair_map.find(key);
     if (it == impl_->gfx_pair_map.end()) return false;
-    for (const auto& e : it->second) {
+    for (auto& e : it->second) {
         if (VerifyCachedProbes(e.probes, env_ctx, false)) {
             *out = e.pair;
-            RecordVsStageHit();
+            if (first_use) {
+                *first_use = e.prepared;
+                e.prepared = false;
+                RecordVsStageHit();
+            }
             return true;
         }
     }
     return false;
 }
 
-void StageRamCache::StoreGfxPair(const SpirvKey128& key, const std::vector<CachedEnvProbe>& probes,
-                                 const Switch2GraphicsSpirvPair& pair) {
+bool StageRamCache::StoreGfxPair(const SpirvKey128& key, const std::vector<CachedEnvProbe>& probes,
+                                 const Switch2GraphicsSpirvPair& pair, bool prepared) {
     const size_t bytes = (pair.vs_spirv.size() + pair.tcs_spirv.size() + pair.tes_spirv.size() +
                           pair.gs_spirv.size() + pair.fs_spirv.size()) * sizeof(uint32_t);
-    if (bytes > (2u * 1024u * 1024u)) return;
+    if (bytes > (2u * 1024u * 1024u)) return false;
     MutexGuard lk(impl_->mtx);
     if (impl_->gfx_pair_count >= 1024u || impl_->gfx_pair_bytes + bytes > (64u * 1024u * 1024u)) {
+        if (prepared) return false;
         impl_->gfx_pair_map.clear();
         impl_->gfx_pair_count = 0u;
         impl_->gfx_pair_bytes = 0u;
     }
     auto& vec = impl_->gfx_pair_map[key];
     if (vec.size() < 4u) {
-        vec.push_back({probes, pair});
+        vec.push_back({probes, pair, prepared});
         ++impl_->gfx_pair_count;
         impl_->gfx_pair_bytes += bytes;
+        return true;
     }
+    return false;
 }
 
 bool StageRamCache::LookupMeshBundle(const SpirvKey128& key, const ShaderEnvContext* env_ctx,
@@ -2561,7 +2570,15 @@ Switch2GraphicsSpirvPair CachedCompileGraphicsPair(
         dkey = BuildGraphicsCacheKey(vs, tcs, tes, gs, fs, safe_env,
                                        vs.bytes, vs_sz, tcs.bytes, tcs_sz,
                                        tes.bytes, tes_sz, gs.bytes, gs_sz, fs.bytes, fs_sz);
-        if (StageRamCache::Instance().LookupGfxPair(dkey, &safe_env, &pair)) {
+        bool first_use = false;
+        if (StageRamCache::Instance().LookupGfxPair(dkey, &safe_env, &pair, &first_use)) {
+#ifndef MARIACHII_PUBLIC_BUILD
+            // Only persist a launch candidate once a real draw requests its exact key.
+            if (first_use) {
+                SpirvDiskCache::Instance().StoreGfx(dkey, {}, pair);
+                platform::Log("launch_shaders: first use of prepared pair");
+            }
+#endif
             return pair;
         }
         if (SpirvDiskCache::Instance().LookupGfx(dkey, &safe_env, &pair)) {

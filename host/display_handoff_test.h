@@ -470,6 +470,21 @@ class DisplayHandoffTest {
         set(1, true, cross);
         ipc.pads_.Init();
         ipc.quit_hotkey_ = 0;
+        constexpr uint32_t circle = ui::PadMap::masks[1];
+#ifndef MARIACHII_PUBLIC_BUILD
+        bool armed = false;
+        set(0, true, circle);
+        Require(!ipc.PollLaunchCancel(armed) && !armed, __LINE__);
+        set(0, true, 0);
+        Require(!ipc.PollLaunchCancel(armed) && armed, __LINE__);
+        set(0, true, circle);
+        Require(ipc.PollLaunchCancel(armed) && !(ipc.PollDualSenseButtons() & circle), __LINE__);
+        set(0, true, 0);
+        ipc.PollDualSenseButtons();
+        set(0, true, circle);
+        Require((ipc.PollDualSenseButtons() & circle) != 0, __LINE__);
+        set(0, true, 0);
+#endif
         auto sample = [&](uint64_t ms) {
             platform::PadSample raw[platform::kMaxControllers]{};
             bool connected[platform::kMaxControllers]{};
@@ -553,7 +568,6 @@ class DisplayHandoffTest {
         applet.Command(channel, 10, {}, 3);
         ui::JardinKeyboard keys;
         Require(applet.Snapshot(keys) && keys.text.empty(), __LINE__);
-        constexpr uint32_t circle = 0x2000;
         ipc.PollDualSenseButtons();
         ipc.QuickCapture(true);
         set(0, true, circle);
@@ -654,8 +668,43 @@ class DisplayHandoffTest {
             a.join();
             b.join();
         }
-        Require(matched && ipc.CloseHandle(handle) == 0, __LINE__);
         ipc.SetHeadlessFastPresent(false);
+        // Drive the real VI2 reply with an emulated GPU snapshot. The target
+        // changes the hold time but must preserve the guest's release distance.
+        constexpr uint64_t tls_va = 0x80030000;
+        auto* tls = reinterpret_cast<uint32_t*>(ipc.fastmem_base_ + tls_va);
+        Require(ipc.vsync_ticks_.load() && !ipc.uncapped_, __LINE__);
+        ipc.vi2_layers_.push_back({0x77u, 0, 0, 0});
+        for (const unsigned target : {30u, 60u, 0u}) {
+            const unsigned interval = target == 60u ? 2u : 1u;
+            ipc.pace_target_fps_.store(target);
+            ipc.pace_last_vsync_tick_ = ipc.last_present_pace_vt_ = 0;
+            std::memset(tls, 0, 256);
+            tls[0] = 16u + 229u;
+            tls[1] = 17;
+            tls[2] = 0x77u;
+            tls[12] = (interval << 16) | 60u;
+            const auto issued = ipc.vi2_rel_seq_ + 1u;
+            std::thread present([&] { Require(ipc.SendSyncRequest(handle, tls_va) == 0, __LINE__); });
+            await([&] {
+                pthread_mutex_lock(&ipc.gpu_mtx_);
+                const bool ready = !ipc.gpu_queue_.empty();
+                if (ready) {
+                    ipc.gpu_queue_.pop_front();
+                    ipc.gpu_present_snapped_ = ipc.gpu_present_done_ = ipc.gpu_present_submitted_;
+                    pthread_cond_broadcast(&ipc.gpu_done_cv_);
+                }
+                pthread_mutex_unlock(&ipc.gpu_mtx_);
+                return ready;
+            });
+            present.join();
+            const auto expected = interval == 1u ? issued - 1u : issued;
+            Require(ipc.last_swap_interval_.load() == (target == 30u ? 2u : 1u) &&
+                    ipc.vi2_rel_seq_ == issued && tls[5] == (expected ? ~IpcHle::kVi2ReleaseSyncpt : 0u) &&
+                    tls[7] == expected, __LINE__);
+        }
+        ipc.vi2_layers_.pop_back();
+        Require(matched && ipc.CloseHandle(handle) == 0, __LINE__);
         ipc.gpu_thread_started_ = false;
         ipc.recorder_ = nullptr;
     }

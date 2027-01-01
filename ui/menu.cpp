@@ -271,7 +271,7 @@ int Menu::RowCount() const {
         case Page::Overlay: return 6;
         case Page::Audio: return 5;
         case Page::Songs: return static_cast<int>(kMenuSongs.size());
-        case Page::Display: return MariachiiConfig::OfflineModeAllowed() ? 8 : 7;
+        case Page::Display: return kClearArtRow + 1;
         case Page::Controls: return 6;
         case Page::Sort: return 4;
         case Page::Decision: return 2;
@@ -330,7 +330,10 @@ void Menu::ChangeOption(int step) {
             toggle(row_ == 4 ? cfg_.download_events : cfg_.download_artwork);
             if (row_ == 5 && cfg_.download_artwork) artwork_paused_ = false;
         }
-        if (row_ == 6 && MariachiiConfig::OfflineModeAllowed()) {
+#ifndef MARIACHII_PUBLIC_BUILD
+        if (row_ == 6) toggle(cfg_.prepare_launch_shaders);
+#endif
+        if (row_ == kOfflineRow && MariachiiConfig::OfflineModeAllowed()) {
             if (Players::SetOffline(cfg_, !cfg_.offline))
                 sound_ = cfg_.offline ? MenuSound::Enable : MenuSound::Disable;
             else Notify("Couldn't save settings");
@@ -453,7 +456,7 @@ MenuAction Menu::Confirm() {
         Back();
         sound_ = MenuSound::Confirm;
         Notify("Avatar updated");
-    } else if (page_ == Page::Display && row_ == (MariachiiConfig::OfflineModeAllowed() ? 7 : 6)) {
+    } else if (page_ == Page::Display && row_ == kClearArtRow) {
         GoTo(Page::ClearArtwork);
     } else if (page_ == Page::About || page_ == Page::Licenses) Back();
     else ChangeOption(1);
@@ -714,7 +717,7 @@ MenuAction Menu::HandleInput(const MenuInput& in, float now) {
         return MenuAction::None;
     }
     if (page_ == Page::ClearArtwork) {
-        if (in.Tap(1)) GoTo(Page::Display, MariachiiConfig::OfflineModeAllowed() ? 7 : 6);
+        if (in.Tap(1)) GoTo(Page::Display, kClearArtRow);
         else if (in.Tap(3)) return MenuAction::ClearArtwork;
         return MenuAction::None;
     }

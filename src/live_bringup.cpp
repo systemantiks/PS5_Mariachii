@@ -30,11 +30,13 @@
 #include "platform/memory_account.h"
 #include "platform/ps5/flip_observer.h"
 #include "platform/ps5/log.h"
+#include "shader/launch_shader_prep.h"
 #include "ui/perf_overlay.h"
 
 #include <ps5platform/kernel.h>
 #include <ps5platform/memory.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -55,6 +57,104 @@ extern "C" int __llvm_profile_write_file(void);
 #endif
 
 namespace mariachii {
+
+#ifndef MARIACHII_PUBLIC_BUILD
+namespace {
+std::string PrepareShaders(memory::GuestMemory& mem, const loader::LoadedMultiNso& modules,
+                           const loader::LoadedNro& nro, const loader::VirtualRomFs& romfs,
+                           bool maxwell, const gpu::VkContext& vk, kernel::IpcHle& ipc,
+                           ui::UiRenderer* renderer, const ui::LaunchSelection& selection) {
+    constexpr uint64_t budget = 10'000'000'000ull;
+    const auto start = platform::NowNs();
+    bool armed = false;
+    uint64_t last_draw = 0, last_poll = 0;
+    auto cancel = [&](const shader::LaunchShaderProgress& p) {
+        const auto now = platform::NowNs();
+        if (!last_poll || now - last_poll >= 4'000'000ull) {
+            last_poll = now;
+            if (ipc.PollLaunchCancel(armed)) return true;
+        }
+        if (!last_draw || now - last_draw >= 33'333'333ull) {
+            last_draw = now;
+            const float seconds = static_cast<float>(now - start) / 1e9f;
+            char detail[128]{};
+            std::snprintf(detail, sizeof(detail), "%zu pairs compiled  ·  %zu cached  ·  %.1f s",
+                          p.compiled, p.cached, seconds);
+            const float fraction = p.total ? static_cast<float>(p.bytes) / p.total : 0.f;
+            ui::MariachiiFrontend::PresentLoadingFrame(renderer, selection, "Preparing shaders",
+                                                        fraction, seconds, nullptr, detail, true);
+        }
+        return false;
+    };
+    cancel({});
+    std::vector<shader::LaunchShaderSource> sources;
+    std::vector<uint8_t> scratch;
+    // Prefer seekable shader files from the selected RomFS layers. Keep reads
+    // within each file and leave compressed containers to the game.
+    for (size_t i = 0; i < romfs.FileCount() && sources.size() < 512; ++i) {
+        if (!(i % 1024)) {
+            if (cancel({})) {
+                platform::Log("launch_shaders: cancelled during discovery");
+                return "Shader preparation cancelled";
+            }
+            if (platform::NowNs() - start >= budget) break;
+        }
+        uint64_t offset = 0, size = 0;
+        const auto name = romfs.SeekableFile(i, offset, size);
+        if (!size || name.empty()) continue;
+        const auto dot = name.rfind('.');
+        if (dot == std::string_view::npos || name.size() - dot > 8) continue;
+        std::string ext(name.substr(dot));
+        for (auto& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (ext != ".bnsh" && ext != ".bfsha" && ext != ".dksh" && ext != ".shader") continue;
+        sources.push_back({size, [&, offset](size_t pos, size_t length) {
+            scratch.resize(length);
+            const size_t got = romfs.Read(offset + pos, scratch.data(), length);
+            return std::span<const uint8_t>(scratch.data(), got);
+        }});
+    }
+    auto add = [&](const uint8_t* data, size_t size) {
+        if (!data || !size) return;
+        sources.push_back({size, [data](size_t pos, size_t n) {
+            return std::span<const uint8_t>(data + pos, n);
+        }});
+    };
+    auto module = [&](const auto& image, uint64_t mapped) {
+        if (image.ok && image.base_va < memory::kFastmemSize && mapped <= memory::kFastmemSize - image.base_va &&
+            image.ro_offset <= mapped && image.ro_size <= mapped - image.ro_offset)
+            add(mem.FastmemBase() + image.base_va + image.ro_offset, image.ro_size);
+    };
+    if (nro.ok) {
+        module(nro, nro.mapped_image_size);
+        add(nro.romfs_bytes.data(), nro.romfs_bytes.size());
+    }
+    for (const auto& image : modules.modules) module(image, image.mapped_size);
+
+    shader::ShaderEnvContext env{};
+    env.is_maxwell_sass = maxwell;
+    env.has_tex_cb_slot = maxwell;
+    env.is_proprietary_driver = !nro.is_ounce;
+    env.has_vtx_attribs = true;
+    env.abi.dynamic_vertex_input = vk.has_vertex_input_dynamic_state;
+    env.abi.dynamic_blend = vk.has_eds3_color_blend_enable && vk.has_eds3_color_blend_equation;
+    env.split_descriptor_sets = !maxwell && vk.has_gpl_fast_link && vk.has_vk13_dyn_state &&
+        vk.has_vertex_input_dynamic_state && vk.has_eds3_blend && vk.has_eds3_color_write_mask &&
+        vk.has_eds3_depth_clamp_enable && vk.has_eds3_alpha_to_coverage;
+    const auto p = shader::PrepareLaunchShaders(sources, env, cancel,
+                                                budget - std::min<uint64_t>(budget, platform::NowNs() - start));
+    const auto elapsed = platform::NowNs() - start;
+    platform::Log("launch_shaders: %s in %.1f ms | scanned=%.1f MiB compiled_pairs=%zu cached=%zu "
+                  "skipped=%zu read_errors=%zu",
+                  p.cancelled ? "cancelled" : p.limited ? "limit" : "done", elapsed / 1e6,
+                  p.bytes / 1048576., p.compiled, p.cached, p.skipped, p.read_errors);
+    char result[160]{};
+    std::snprintf(result, sizeof(result), "%s · %zu pairs compiled · %zu cached · %.2f s",
+                  p.cancelled ? "Cancelled" : p.limited ? "Scan limit reached" : "Shader preparation",
+                  p.compiled, p.cached, elapsed / 1e9);
+    return result;
+}
+} // namespace
+#endif
 
 bool RunLiveTitleBringUp(memory::GuestMemory& mem, const char* title_name, const char* exefs_dir,
                          gpu::VkContext* shared_vk_ctx, ui::UiRenderer* ui_ren,
@@ -389,10 +489,10 @@ bool RunLiveTitleBringUp(memory::GuestMemory& mem, const char* title_name, const
         ui_cfg ? ui_cfg->quit_hotkey : 0u,
         [](void* ctx) { static_cast<kernel::Microkernel*>(ctx)->RequestStop(); },
         kernel.get());
+    bool is_switch2 = loaded_nro.is_ounce;
     if (is_nro) {
         kernel->SetProgramId(loaded_nro.meta.program_id);
         (void)kernel->ConfigureHeapOverride(kNroHeapOverrideBytes);
-        const bool is_switch2 = loaded_nro.is_ounce;
         jit->SetGuestCounterHz(is_switch2 ? cpu::A64Jit::kSwitch2CounterHz : cpu::A64Jit::kSwitch1CounterHz);
         kernel->Ipc().SetOunceHomebrewMode(loaded_nro.is_ounce);
         recorder->SetOpenSourceDriver(loaded_nro.is_ounce);
@@ -441,10 +541,9 @@ bool RunLiveTitleBringUp(memory::GuestMemory& mem, const char* title_name, const
             platform::Log("bringup: no usable %s, keeping default program_id=%016llX", npdm_src.c_str(),
                           static_cast<unsigned long long>(kernel->ProgramId()));
         }
-        const bool is_switch2 = npdm.ok
-                                    ? npdm.is_switch2
-                                    : (is_nup && nup ? nup->Selected().is_switch2
-                                                     : (((kernel->ProgramId() >> 56) & 0xFFu) == 0x04u));
+        is_switch2 = npdm.ok ? npdm.is_switch2
+                             : (is_nup && nup ? nup->Selected().is_switch2
+                                              : (((kernel->ProgramId() >> 56) & 0xFFu) == 0x04u));
         jit->SetGuestCounterHz(is_switch2 ? cpu::A64Jit::kSwitch2CounterHz : cpu::A64Jit::kSwitch1CounterHz);
         platform::Log("bringup: guest counter frequency %llu Hz (%s)",
                       static_cast<unsigned long long>(jit->GuestCounterHz()),
@@ -639,7 +738,16 @@ bool RunLiveTitleBringUp(memory::GuestMemory& mem, const char* title_name, const
         }
     }
 
-    show_load("Starting game", 1.0f);
+#ifndef MARIACHII_PUBLIC_BUILD
+    if (!expect_restore && gpu_ready && ui_cfg && ui_cfg->prepare_launch_shaders && ui_ren && ui_ren->IsReady()) {
+        const auto result = PrepareShaders(mem, loaded, loaded_nro, *vromfs, !is_switch2,
+                                           *vk_ctx, kernel->Ipc(), ui_ren, *active_sel);
+        show_stage("Starting game", 1.f, result.c_str());
+    } else
+#endif
+    {
+        show_load("Starting game", 1.0f);
+    }
     if (ui_ren) {
         ui_ren->ClearDynamicTextures();
     }

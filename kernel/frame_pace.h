@@ -23,6 +23,12 @@ struct Cadence {
     uint32_t hz;            // 60: paced on vsync ticks (30: two ticks per interval)
 };
 
+// The target controls when a flip completes. The guest's original interval
+// controls which completion its buffer acquisition waits for.
+constexpr uint32_t ReleaseFence(uint32_t guest_interval, uint32_t issued) {
+    return guest_interval == 1u && issued ? issued - 1u : issued;
+}
+
 // The cadence a present is paced at. Without a target it is the guest's own.
 constexpr Cadence Resolve(uint32_t target_fps, uint32_t guest_interval, uint32_t guest_hz) {
     switch (target_fps) {

@@ -21,8 +21,10 @@
 #include <cstring>
 #include <fcntl.h>
 #include <pthread.h>
+#include <span>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
 #include <zstd.h>
 
 #ifndef MARIACHII_HOST_BUILD
@@ -37,6 +39,13 @@ constexpr size_t kWriteBatch = 6;
 constexpr size_t kReadBatch = 4;
 constexpr size_t kMaxBatch = kWriteBatch;
 constexpr int kWriteZstdLevel = -1; // Fast zstd mode: ~2.2x faster per core, still strong RAM ratio
+
+// The worker computes the payload CRC. Append that verified byte range to
+// the running SOLSTAT2 checksum without reading the compressed bytes twice.
+uint32_t AppendChunk(uint32_t crc, const ChunkV2& chunk) {
+    return static_cast<uint32_t>(crc32_combine(Crc32Update(crc, &chunk, sizeof(chunk)),
+                                               chunk.block_crc, chunk.compressed));
+}
 
 bool Input(int fd, void* buf, size_t len) {
     auto* p = static_cast<uint8_t*>(buf);
@@ -89,7 +98,7 @@ struct Archive::Impl {
     };
     struct Slot {
         std::vector<uint8_t> raw;
-        std::vector<uint8_t> packed;
+        std::span<uint8_t> packed;
         ChunkV2 chunk{};
         size_t raw_len = 0;
         ZSTD_CCtx* encoder = nullptr;
@@ -107,10 +116,14 @@ struct Archive::Impl {
     std::string final, scratch;
     struct stat destination{}, opened{};
     std::array<Slot, kMaxBatch> slots{};
+    std::vector<uint8_t> storage;
     std::vector<SectionFrame> sections;
 
     // Write-batch cursor
     size_t write_slot = 0;
+#ifndef MARIACHII_PUBLIC_BUILD
+    uint64_t started_ns = 0, report_ns = 0, compression_ns = 0, output_ns = 0;
+#endif
 
     // Read-batch cursor
     size_t read_slot = 0;
@@ -213,9 +226,14 @@ struct Archive::Impl {
 
     bool InitBatch(size_t count, bool is_read) {
         const size_t max_packed = ZSTD_compressBound(kBlockSize);
+        const size_t stride = sizeof(ChunkV2) + max_packed;
+        storage.resize(count * stride);
+#ifndef MARIACHII_PUBLIC_BUILD
+        started_ns = report_ns = platform::NowNs();
+#endif
         for (size_t i = 0; i < count; ++i) {
             slots[i].raw.resize(kBlockSize);
-            slots[i].packed.resize(max_packed);
+            slots[i].packed = {storage.data() + i * stride + sizeof(ChunkV2), max_packed};
             slots[i].raw_len = 0;
             if (is_read) {
                 slots[i].decoder = ZSTD_createDCtx();
@@ -467,8 +485,7 @@ bool Archive::Inspect(const std::string& path, Identity id, Preview& p, bool ver
                 return false;
             if (!Input(src.fd, buf.data(), chunk.compressed)) return false;
             if (chunk.block_crc != Crc32(buf.data(), chunk.compressed)) return false;
-            src.crc = Crc32Update(src.crc, &chunk, sizeof(chunk));
-            src.crc = Crc32Update(src.crc, buf.data(), chunk.compressed);
+            src.crc = AppendChunk(src.crc, chunk);
             consumed += sizeof(ChunkV2) + chunk.compressed;
             unpacked += chunk.length;
             if (progress && ((++blocks & 15u) == 0u)) {
@@ -585,17 +602,40 @@ bool Archive::FlushWriteBatch() {
     }
     if (count == 0) return true;
 
+#ifndef MARIACHII_PUBLIC_BUILD
+    const uint64_t start = platform::NowNs();
+#endif
     i.RunParallelBatch(count, /*is_read=*/false);
+#ifndef MARIACHII_PUBLIC_BUILD
+    const uint64_t encoded = platform::NowNs();
+    i.compression_ns += encoded - start;
+#endif
+    // Each slot has room for its header. Compact toward the front after
+    // joining all workers, so even incompressible blocks fit in place.
+    size_t used = 0;
     for (size_t b = 0; b < count; ++b) {
         auto& s = i.slots[b];
         if (!Require(s.ok, s.err ? s.err : "Compression failed")) return false;
-        if (!Require(Output(i.fd, &s.chunk, sizeof(s.chunk)) && Output(i.fd, s.packed.data(), s.chunk.compressed),
-                     "Couldn’t save state · check free space"))
-            return false;
-        i.h.stored += sizeof(s.chunk) + s.chunk.compressed;
-        i.crc = Crc32Update(Crc32Update(i.crc, &s.chunk, sizeof(s.chunk)), s.packed.data(), s.chunk.compressed);
+        std::memcpy(i.storage.data() + used, &s.chunk, sizeof(s.chunk));
+        used += sizeof(s.chunk);
+        if (i.storage.data() + used != s.packed.data())
+            std::memmove(i.storage.data() + used, s.packed.data(), s.chunk.compressed);
+        used += s.chunk.compressed;
+        i.crc = AppendChunk(i.crc, s.chunk);
         s.raw_len = 0;
     }
+    if (!Require(Output(i.fd, i.storage.data(), used), "Couldn’t save state · check free space")) return false;
+    i.h.stored += used;
+#ifndef MARIACHII_PUBLIC_BUILD
+    const uint64_t now = platform::NowNs();
+    i.output_ns += now - encoded;
+    if (now - i.report_ns >= 5'000'000'000ull || count < kWriteBatch) {
+        platform::Log("state: save raw=%.1f MiB packed=%.1f MiB elapsed=%.0f ms compress=%.0f ms pack_write=%.0f ms",
+                      position_ / 1048576., i.h.stored / 1048576., (now - i.started_ns) / 1e6,
+                      i.compression_ns / 1e6, i.output_ns / 1e6);
+        i.report_ns = now;
+    }
+#endif
     i.write_slot = 0;
     return true;
 }
@@ -616,7 +656,6 @@ bool Archive::FillReadBatch() {
             return false;
         i.consumed += sizeof(s.chunk) + s.chunk.compressed;
         i.read_unpacked_rem -= s.chunk.length;
-        i.crc = Crc32Update(Crc32Update(i.crc, &s.chunk, sizeof(s.chunk)), s.packed.data(), s.chunk.compressed);
         ++count;
     }
     if (!Require(count > 0, "State is incomplete")) return false;
@@ -625,6 +664,7 @@ bool Archive::FillReadBatch() {
     for (size_t b = 0; b < count; ++b) {
         if (!Require(i.slots[b].ok, i.slots[b].err ? i.slots[b].err : "State data is unreadable"))
             return false;
+        i.crc = AppendChunk(i.crc, i.slots[b].chunk);
     }
     i.read_slot = 0;
     i.read_count = count;

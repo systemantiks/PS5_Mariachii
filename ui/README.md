@@ -36,6 +36,10 @@ Press **L3 + R3** during play to cycle through Off, FPS, Compact and Full. You c
 
 The shader row turns amber while compiling and shows queued work, accumulated compile time and the cache count. It holds the result for 750 ms, then turns green and keeps the last batch time visible.
 
+In development builds, **Settings → Display → Debug · Prepare shaders on launch** is off by default. Turn it on to scan for embedded vertex and fragment programs on a normal launch, including a first launch with an empty cache. Press **Circle** to cancel preparation and continue into the game. Restoring a state skips this step.
+
+The loading screen shows the elapsed time and shader pair counts. The scan covers up to 128 MiB and checks a 10-second budget between reads and compilations. A prepared pair is saved to disk only after an actual draw matches its code and graphics state. Programs requiring runtime resources and driver pipeline creation still run on demand. Check the `launch_shaders` log for counts, skips and elapsed time.
+
 ## Home and the play diary
 
 The first button press skips the opening flourish. Moving through the shelf changes the focus ring, artwork tint and musical note. Menu navigation never vibrates the controller. Home keeps the selected game in view when switching layouts. Circle can cancel a launch while the cover is moving. Motion uses one built-in timing profile. Older animation preferences are ignored.

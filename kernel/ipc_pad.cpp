@@ -132,6 +132,30 @@ void IpcHle::SetQuickCaptureLocked(bool pause) {
     last_input_ns_.store(platform::NowNs(), std::memory_order_release);
 }
 
+#ifndef MARIACHII_PUBLIC_BUILD
+bool IpcHle::PollLaunchCancel(bool& armed) {
+    InputLock lock(hid_mtx_);
+    platform::PadSample samples[platform::kMaxControllers]{};
+    bool connected[platform::kMaxControllers]{};
+    pads_.Refresh(platform::NowNs());
+    pads_.ReadAll(samples, connected);
+    for (unsigned i = 0; i < platform::kMaxControllers; ++i) {
+        if (!connected[i]) continue;
+        const bool down = (samples[i].buttons & ui::PadMap::masks[1]) != 0;
+        if (armed && down) {
+            // Consume the cancel press until release, just like closing the quick menu.
+            pad_features_.MenuController(pads_);
+            pad_features_.EndMenu();
+            return true;
+        }
+        armed = !down;
+        return false;
+    }
+    armed = false;
+    return false;
+}
+#endif
+
 ui::sol::Input IpcHle::ReadMenuController(ui::sol::Menu& menu, uint64_t now) {
     InputLock lock(hid_mtx_);
     platform::PadSample samples[platform::kMaxControllers]{};

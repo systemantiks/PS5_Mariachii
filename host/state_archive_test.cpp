@@ -55,6 +55,36 @@ int TestArchiveV2AndSections(const std::string& root, const Identity& key, const
         CHECK(a.Tag(123) && a.Vector(page, page.size()) && saves.StateFiles(a) && a.Finish());
     }
     CHECK(Archive::Inspect(file, key, p, true) && p.thumbnail == saved.thumbnail && p.created == 12345);
+    // Exercise overlapping compaction, multiple full batches and an odd tail.
+    // Compare against a bytewise pass over the entire serialized body.
+    {
+        const std::string multi = root + "/batches.sol";
+        std::vector<uint8_t> data(13 * kBlockSize + 29);
+        uint32_t seed = 1234;
+        for (size_t j = 0; j < data.size(); ++j) {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            data[j] = (j / kBlockSize == 6) ? 0 : uint8_t(seed);
+        }
+        Archive out;
+        CHECK(out.Create(multi, key, saved) && out.Bytes(data.data(), data.size()) && out.Finish());
+        HeaderV2 header{};
+        std::ifstream stream(multi, std::ios::binary);
+        CHECK(stream.read(reinterpret_cast<char*>(&header), sizeof(header)));
+        CHECK(header.bytes == data.size() && header.stored <= fs::file_size(multi));
+        stream.seekg(header.png, std::ios::cur);
+        std::vector<uint8_t> body(header.stored);
+        CHECK(stream.read(reinterpret_cast<char*>(body.data()), body.size()));
+        CHECK(header.body_crc == Crc32(body.data(), body.size()));
+        CHECK(Archive::Inspect(multi, key, p, true));
+        Archive in;
+        std::vector<uint8_t> restored(data.size());
+        CHECK(in.Open(multi, key, p) && in.Bytes(restored.data(), restored.size()) && in.Finish());
+        CHECK(restored == data);
+        fs::resize_file(multi, fs::file_size(multi) - 1);
+        CHECK(!Archive::Inspect(multi, key, p, true));
+    }
     CHECK(!Archive::Inspect(file, {7, 3, 6}, p));
     CHECK(!Archive::Inspect(file, {7, 4, 5}, p));
     CHECK(!Archive::Inspect(file, {1, 3, 5}, p));

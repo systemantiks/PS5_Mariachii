@@ -243,6 +243,7 @@ add_executable(mariachii-ps5
     shader/spirv_builder.cpp
     shader/nx2_sass_compiler.cpp
     shader/spirv_cache.cpp
+    shader/launch_shader_prep.cpp
     shader/compiler_registry.cpp
     shader/heap_access.cpp
     ${MARIACHII_NATIVE_SOURCES}

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <unistd.h>
 
@@ -439,6 +440,11 @@ bool Ram::Units(Archive& a, Memory& m, Scratch& s) {
     }
     uint32_t count = 0;
     uint32_t backed_seen = 0;
+    const uint64_t scan_start = platform::NowNs();
+#ifndef MARIACHII_PUBLIC_BUILD
+    uint64_t report_ns = scan_start, copy_ns = 0, ui_ns = 0;
+    const auto swap_start = m.residency_.read_ns.load(std::memory_order_relaxed);
+#endif
     for (uint32_t cursor = 0; load || cursor < end;) {
         uint32_t u = cursor;
         if (load) {
@@ -461,8 +467,33 @@ bool Ram::Units(Archive& a, Memory& m, Scratch& s) {
             pins = m.pin_count_[u].load(std::memory_order_relaxed);
             const auto kind = m.GetUnitState(u);
             if (!fixed && !va && !pins) continue; // Returned physical allocation.
+#ifndef MARIACHII_PUBLIC_BUILD
+            const auto copy_start = platform::NowNs();
+#endif
             if (!a.Require(Copy(m, u, va, buf), "Can’t read a guest memory page")) return false;
-            if (!(count++ % 64)) a.Step("Saving memory", backed_seen, total_backed);
+#ifndef MARIACHII_PUBLIC_BUILD
+            copy_ns += platform::NowNs() - copy_start;
+#endif
+            if (!(count++ % 64)) {
+                const auto now = platform::NowNs();
+                const double seconds = (now - scan_start) / 1e9;
+                const double mib = backed_seen * (kUnitSize / 1048576.);
+                const double total_mib = total_backed * (kUnitSize / 1048576.);
+                char label[96] = "Saving memory";
+                if (seconds >= 1.)
+                    std::snprintf(label, sizeof(label), "Saving memory · %.0f / %.0f MiB · %.1f MiB/s",
+                                  mib, total_mib, mib / seconds);
+                a.Step(label, backed_seen, total_backed);
+#ifndef MARIACHII_PUBLIC_BUILD
+                ui_ns += platform::NowNs() - now;
+                if (now - report_ns >= 5'000'000'000ull) {
+                    const auto swap_ns = m.residency_.read_ns.load(std::memory_order_relaxed) - swap_start;
+                    platform::Log("state: scan=%.1f/%.1f MiB elapsed=%.1f s copy=%.0f ms (swap=%.0f ms) ui=%.0f ms",
+                                  mib, total_mib, seconds, copy_ns / 1e6, swap_ns / 1e6, ui_ns / 1e6);
+                    report_ns = now;
+                }
+#endif
+            }
             if (fixed && !pins && Mark(buf) == base_[idx].second) continue;
             empty = std::memcmp(buf, zero.data(), kUnitSize) == 0;
             cold = kind == UnitState::Packed && !pins && !fixed && !empty && va;

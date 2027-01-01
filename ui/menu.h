@@ -137,6 +137,12 @@ public:
 
 private:
     friend class MenuPainter;
+#ifndef MARIACHII_PUBLIC_BUILD
+    static constexpr int kOfflineRow = 7;
+#else
+    static constexpr int kOfflineRow = 6;
+#endif
+    static constexpr int kClearArtRow = kOfflineRow + int(MariachiiConfig::OfflineModeAllowed());
     void RefreshTitles();
     void Filter(const std::string& keep = {});
     void GoTo(Page page, int row = 0);

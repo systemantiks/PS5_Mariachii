@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <pthread.h>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -35,6 +36,10 @@ public:
     bool IsMounted() const { return total_size_ > 0; }
     uint64_t TotalSize() const { return total_size_; }
     size_t FileCount() const { return spans_.size(); }
+#ifndef MARIACHII_PUBLIC_BUILD
+    // Borrowed until unmount. Skip entries requiring whole-file decompression.
+    std::string_view SeekableFile(size_t index, uint64_t& offset, uint64_t& size) const;
+#endif
     size_t DirCount() const { return dir_count_; }
 
     // Reads `size` bytes at `offset` in the virtual RomFS image into `dst`.

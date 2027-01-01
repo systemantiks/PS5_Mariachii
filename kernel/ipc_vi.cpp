@@ -642,6 +642,7 @@ uint64_t IpcHle::HandleNx2Vi2Request(uint32_t session_handle, uint32_t slot, Ser
                 uint64_t snap_guest_ticks = 0;
                 uint64_t avail_mask = 0x7FFFull;
                 uint32_t paced_rel_val = 0u;
+                uint32_t guest_interval = 1u;
                 const uint64_t layer_tok = static_cast<uint64_t>(args[0]) | (static_cast<uint64_t>(args[1]) << 32);
                 const uint32_t req_slot = args[2] & 0x3Fu;
                 if (tipc_cmd == 228) {
@@ -716,7 +717,7 @@ uint64_t IpcHle::HandleNx2Vi2Request(uint32_t session_handle, uint32_t slot, Ser
                         return kResultSuccess;
                     }
                     const uint32_t w12 = args[10];
-                    const uint32_t guest_interval = ((w12 >> 16) < 1u) ? 1u : (((w12 >> 16) > 4u) ? 4u : (w12 >> 16));
+                    guest_interval = ((w12 >> 16) < 1u) ? 1u : (((w12 >> 16) > 4u) ? 4u : (w12 >> 16));
                     const uint32_t guest_hz = ((w12 & 0xFFFFu) >= 30u && (w12 & 0xFFFFu) <= 240u) ? (w12 & 0xFFFFu) : 60u;
                     // A target frame rate replaces the cadence the guest asked for. The log
                     // and the boot trace keep recording the guest's own request.
@@ -988,22 +989,9 @@ uint64_t IpcHle::HandleNx2Vi2Request(uint32_t session_handle, uint32_t slot, Ser
                         rel_mode = 1u;
                         rel_lo = rel_val;
                     } else if (paced_rel_val != 0u) {
-                        // Double-buffered release fence at 60 Hz (swap_interval == 1): return the
-                        // previous frame's scanout fence (N-1) so engines overlap Frame N+1 with
-                        // Frame N's Vulkan record & GPU execution without queuing extra frames in
-                        // the WSI swapchain during swap_interval >= 2 (30 Hz) intervals.
-                        const uint32_t cur_sw = last_swap_interval_.load(std::memory_order_relaxed);
-                        if (cur_sw == 1u) {
-                            if (paced_rel_val > 1u) {
-                                rel_tok = ~kVi2ReleaseSyncpt;
-                                rel_mode = 0u;
-                                rel_lo = paced_rel_val - 1u;
-                            }
-                        } else {
-                            rel_tok = ~kVi2ReleaseSyncpt;
-                            rel_mode = 0u;
-                            rel_lo = paced_rel_val;
-                        }
+                        // Another present can update last_swap_interval_ while ipc_mtx_ is released.
+                        rel_lo = frame_pace::ReleaseFence(guest_interval, paced_rel_val);
+                        if (rel_lo) rel_tok = ~kVi2ReleaseSyncpt;
                     } else {
                         const uint32_t rel_val = static_cast<uint32_t>(present_count_);
                         AdvanceVi2ReleaseSyncpt(rel_val);

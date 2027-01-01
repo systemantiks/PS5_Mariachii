@@ -298,7 +298,7 @@ public:
     static void PresentLoadingFrame(UiRenderer* ren, const LaunchSelection& sel, const char* stage_text,
                                     float progress_01, float elapsed_sec,
                                     const char* capture_ppm_path = nullptr,
-                                    const char* detail_text = nullptr);
+                                    const char* detail_text = nullptr, bool can_cancel = false);
 
 private:
     bool InitPad();

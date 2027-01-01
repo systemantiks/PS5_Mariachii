@@ -496,6 +496,13 @@ void TestExperience(Surface& surface, ui::UiRenderer& renderer) {
     press({1, 1, 12, 0, 12, 12, 0});
     Require(cfg.offline && fs::exists(cfg.data_root + "/offline.mode"), "offline preference persists");
     shot(Page::Display, "offline");
+#ifndef MARIACHII_PUBLIC_BUILD
+    press({12, 0});
+    Require(cfg.prepare_launch_shaders && cfg.offline, "launch compilation is independent of offline mode");
+    shot(Page::Display, "prepare_shaders");
+    press({14, 13});
+    Require(!cfg.prepare_launch_shaders, "launch compilation can be switched off");
+#endif
     press({1, 1, 9, 12, 12, 12, 0, 0, 13, 0, 13, 0});
     Require(cfg.high_contrast && cfg.large_text && cfg.clear_hints, "accessibility features");
     shot(Page::Access, "accessibility");
