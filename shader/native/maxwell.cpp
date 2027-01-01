@@ -545,6 +545,28 @@ bool MaxwellTranslator::BuildCfg() {
                     sw.arm_pcs.push_back(target);
                 }
             };
+            // Arm starts guessed from separators are dropped once the jump table names every arm,
+            // and none may lie at or past the join of a branch taken around the switch from before it.
+            bool table_exact = false;
+            uint32_t outer_join = code_size_;
+            auto add_sep = [&](uint32_t target) {
+                if (!table_exact && AlignPc53(target) < outer_join) add_arm(target);
+            };
+            const auto prev_pc = [](uint32_t p) -> uint32_t {
+                if (p <= 8u) return 0u;
+                uint32_t q = p - 8u;
+                if ((q & 31u) == 0u) q = (q >= 8u) ? (q - 8u) : 0u;
+                return q;
+            };
+            // An arm is entered through the BRX alone, so the instruction before it never falls through.
+            const auto arm_entry = [&](uint32_t target) {
+                uint64_t pr = 0;
+                std::memcpy(&pr, code_ + prev_pc(target), 8);
+                const Op53 pop = Decode53(pr);
+                return (pop == Op53::BRX || pop == Op53::BRA || pop == Op53::JMP || pop == Op53::BRK ||
+                        pop == Op53::SYNC || pop == Op53::CONT || pop == Op53::EXIT || pop == Op53::RET) &&
+                       Insn53{pr}.BranchAlways();
+            };
 
             // Track innermost enclosing PBK/SSY token as potential reconvergence point.
             TokenKind stop_tok = TokenKind::Pbk;
@@ -587,21 +609,14 @@ bool MaxwellTranslator::BuildCfg() {
                 sw.bounded = true;
                 sw.stop_pc = tok_pc;
             }
-            add_arm(next_pc);
 
             // Inspect optional compiler c[bank] jump table from preceding IMNMX/SHL/LDC pattern.
-            uint32_t table_max_pc = 0;
+            uint32_t table_max_pc = 0, num_entries = 0;
             if (input_.env != nullptr) {
                 const uint32_t brx_reg = in.A();
-                const auto prev_pc = [&](uint32_t p) -> uint32_t {
-                    if (p <= 8u) return 0u;
-                    uint32_t q = p - 8u;
-                    if ((q & 31u) == 0u) q = (q >= 8u) ? (q - 8u) : 0u;
-                    return q;
-                };
                 uint32_t walk = prev_pc(cur_pc);
                 bool found_ldc = false, found_shl = false, found_imnmx = false;
-                uint32_t ldc_reg = 0, shl_reg = 0, cbank = 0, coff = 0, num_entries = 0;
+                uint32_t ldc_reg = 0, shl_reg = 0, cbank = 0, coff = 0;
                 for (unsigned steps = 0; walk >= 8u && steps < 24u; ++steps, walk = prev_pc(walk)) {
                     uint64_t wr = 0;
                     std::memcpy(&wr, code_ + walk, 8);
@@ -635,6 +650,7 @@ bool MaxwellTranslator::BuildCfg() {
                     const uint8_t* cb_ptr = input_.env->cbuf_ptrs[env_stage][cbank];
                     const uint32_t cb_sz = input_.env->cbuf_sizes[env_stage][cbank];
                     if (cb_ptr != nullptr) {
+                        uint32_t entries = 0;
                         for (uint32_t ei = 0; ei < num_entries; ++ei) {
                             const uint64_t eo = uint64_t(coff) + uint64_t(ei) * 4u;
                             if (eo + 4u > cb_sz) break;
@@ -643,10 +659,74 @@ bool MaxwellTranslator::BuildCfg() {
                             const uint32_t tgt = AlignPc53(sw.base_pc + ent);
                             if (tgt > cur_pc && tgt < code_size_) {
                                 table_max_pc = std::max(table_max_pc, tgt);
-                                if (!sw.bounded || tgt < sw.stop_pc) add_arm(tgt);
+                                if (!sw.bounded || tgt < sw.stop_pc) {
+                                    add_arm(tgt);
+                                    entries += arm_entry(tgt) ? 1u : 0u;
+                                }
                             }
                         }
+                        table_exact = entries == num_entries;
                     }
+                }
+            }
+
+            // Arms that all leave through one plain forward branch reconverge at its target even
+            // while an outer SSY/PBK scope stays open around the switch. The target is taken as the
+            // merge when the jump table places every arm below it, or when the index clamp gives
+            // the arm count and every arm but the last ends in that branch.
+            if (have_tok) {
+                uint32_t merge = 0, reach = next_pc, joins = 0;
+                bool local = true;
+                for (uint32_t sp = next_pc; local && sp < tok_pc && sp + 8u <= code_size_;) {
+                    if (merge != 0u && sp >= merge) break;
+                    uint64_t sr = 0;
+                    std::memcpy(&sr, code_ + sp, 8);
+                    const Insn53 sin{sr};
+                    const Op53 sop = Decode53(sr);
+                    const uint32_t snext = StepPc53(sp);
+                    const uint32_t to = AlignPc53(static_cast<uint32_t>(int32_t(sp + 8u) + sin.I<20, 24>()));
+                    if (sop == Op53::SSY || sop == Op53::PBK) {
+                        if (to > sp && to < tok_pc) {
+                            local = merge == 0u || to <= merge;
+                            sp = to;
+                            continue;
+                        }
+                    } else if ((sop == Op53::BRK || sop == Op53::SYNC) && sin.BranchAlways()) {
+                        local = false;
+                    } else if (sop == Op53::BRA && !sin.BranchNever()) {
+                        // A branch whose successor is still a pending branch target skips an else block.
+                        const bool joins_here = sin.BranchAlways() && snext > reach;
+                        if (to <= sp) {
+                            local = !sin.BranchAlways();
+                        } else if (to >= tok_pc || (merge != 0u && to > merge)) {
+                            local = false;
+                        } else if (merge == 0u && joins_here && to >= reach && to > table_max_pc) {
+                            merge = to;
+                            joins = 1u;
+                        } else if (merge != 0u && joins_here && to == merge) {
+                            ++joins;
+                        } else if (merge == 0u || to < merge) {
+                            reach = std::max(reach, to);
+                        }
+                    }
+                    sp = snext;
+                }
+                const bool counted = num_entries >= 3u && joins + 1u == num_entries;
+                if (local && merge != 0u && (table_exact || counted)) {
+                    sw.stop_pc = merge;
+                    have_tok = false;
+                    stop_stk = stk;
+                }
+            }
+            if (!table_exact) {
+                add_arm(next_pc);
+                for (uint32_t sp = 8u; sp < cur_pc; sp = StepPc53(sp)) {
+                    uint64_t sr = 0;
+                    std::memcpy(&sr, code_ + sp, 8);
+                    const Insn53 sin{sr};
+                    if (Decode53(sr) != Op53::BRA || sin.BranchNever()) continue;
+                    const uint32_t to = AlignPc53(static_cast<uint32_t>(int32_t(sp + 8u) + sin.I<20, 24>()));
+                    if (to > cur_pc) outer_join = std::min(outer_join, to);
                 }
             }
 
@@ -668,15 +748,15 @@ bool MaxwellTranslator::BuildCfg() {
                 }
                 if (sop == Op53::EXIT && sin.BranchAlways()) {
                     sw.exits_only = true;
-                    if (sw.bounded && snext < sw.stop_pc) add_arm(snext);
-                    else if (!sw.bounded && snext <= table_max_pc) add_arm(snext);
+                    if (sw.bounded && snext < sw.stop_pc) add_sep(snext);
+                    else if (!sw.bounded && snext <= table_max_pc) add_sep(snext);
                     else if (!sw.bounded) break;
                     sp = snext;
                     continue;
                 }
                 if ((sop == Op53::BRK && stop_tok == TokenKind::Pbk && have_tok && sin.BranchAlways()) ||
                     (sop == Op53::SYNC && stop_tok == TokenKind::Ssy && have_tok && sin.BranchAlways())) {
-                    if (snext < sw.stop_pc) add_arm(snext);
+                    if (snext < sw.stop_pc) add_sep(snext);
                     sp = snext;
                     continue;
                 }
@@ -689,11 +769,11 @@ bool MaxwellTranslator::BuildCfg() {
                         sw.bounded = true;
                         sw.stop_pc = to;
                         stop_stk = stk;
-                        if (snext < sw.stop_pc) add_arm(snext);
+                        if (snext < sw.stop_pc) add_sep(snext);
                         break;
                     }
                     if (sw.bounded && to == sw.stop_pc && snext < sw.stop_pc) {
-                        add_arm(snext);
+                        add_sep(snext);
                     }
                 }
                 sp = snext;
