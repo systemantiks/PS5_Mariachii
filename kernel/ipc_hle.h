@@ -525,6 +525,9 @@ private:
     void MirrorSyncptValue(uint32_t id, uint32_t val);
     void PollSyncptMemory(bool force_ack, int32_t changed_id = -1, uint32_t* locked_notify = nullptr);
     void AdvanceCompletedGpuSyncpt(uint32_t sp, uint32_t val);
+    uint32_t NvCtrlEventHandle(uint32_t fd, uint32_t slot);
+    uint32_t PickNvCtrlEventSlotLocked(uint32_t sp);
+    void DisarmNvCtrlEvent(uint32_t slot);
     void AdvanceVi2ReleaseSyncpt(uint32_t val);
     void PollCompletedSlotSyncpt();
     void DrainSlotReadbacks(uint32_t slot, bool prof_log, double fence_ms,

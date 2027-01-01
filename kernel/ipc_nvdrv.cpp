@@ -10,7 +10,6 @@
 #include "video/host1x_video.h"
 #include "kernel/ipc_hle_internal.h"
 #include "kernel/ipc_gpu_va.h"
-#include "kernel/deadline_sched.h"
 #include "kernel/sync_trace.h"
 #include "platform/hot_config.h"
 #include "platform/ps5/log.h"
@@ -23,6 +22,56 @@
 namespace mariachii::kernel {
 using namespace ipc_internal;
 
+namespace {
+// /dev/nvhost-ctrl syncpt event ids: slot | (syncpt & 0xFFF) << 16 | 1 << 28 (current), or slot | syncpt << 4 (legacy).
+constexpr uint32_t kNvCtrlEventIdValid = 0x10000000u;
+inline uint32_t NvCtrlEventSlot(uint32_t event_id) {
+    return (event_id & kNvCtrlEventIdValid) ? (event_id & 0xFFFFu) : (event_id & 0xFu);
+}
+} // namespace
+
+// One guest event per /dev/nvhost-ctrl event slot, whichever event id spelling QueryEvent used for it.
+uint32_t IpcHle::NvCtrlEventHandle(uint32_t fd, uint32_t slot) {
+    for (const auto& kv : nv_query_events_) {
+        const auto kit = nv_fd_kind_.find(static_cast<uint32_t>(kv.first >> 32));
+        if (kit != nv_fd_kind_.end() && kit->second == NvDevKind::Ctrl &&
+            NvCtrlEventSlot(static_cast<uint32_t>(kv.first)) == slot) {
+            return kv.second;
+        }
+    }
+    const uint32_t h = next_event_handle_++;
+    TagEventName(h, "nvdrv:qev");
+    RegisterGpuSyncptEvent(h);
+    nv_query_events_[(static_cast<uint64_t>(fd) << 32) | (kNvCtrlEventIdValid | slot)] = h;
+    return h;
+}
+
+// SYNCPT_WAIT_EVENT lets the driver choose the slot: an idle one last bound to this syncpt, else the first unused.
+uint32_t IpcHle::PickNvCtrlEventSlotLocked(uint32_t sp) {
+    uint32_t unused = kNvCtrlEventSlots;
+    uint32_t idle = kNvCtrlEventSlots;
+    for (uint32_t i = 0; i < kNvCtrlEventSlots; ++i) {
+        const Syncpt1Waiter& w = syncpt1_waiters_[kNx2SyncptSlots + i];
+        if (w.active) continue;
+        if (w.event_handle != 0u) {
+            if (w.sp_id == sp) return i;
+            if (idle == kNvCtrlEventSlots) idle = i;
+        } else if (unused == kNvCtrlEventSlots && ((nv_ctrl_event_alloc_mask_ >> i) & 1ull) == 0ull) {
+            unused = i;
+        }
+    }
+    return unused < kNvCtrlEventSlots ? unused : idle;
+}
+
+void IpcHle::DisarmNvCtrlEvent(uint32_t slot) {
+    pthread_mutex_lock(&gpu_mtx_);
+    Syncpt1Waiter& w = syncpt1_waiters_[kNx2SyncptSlots + slot];
+    if (w.active) {
+        w.active = false;
+        if (active_syncpt1_waiters_ > 0u) --active_syncpt1_waiters_;
+    }
+    pthread_mutex_unlock(&gpu_mtx_);
+}
 
 uint64_t IpcHle::HandleNvDrvRequest(uint32_t slot, uint32_t* tls, uint32_t cmd_id,
                                     const uint32_t* args, bool is_domain) {
@@ -111,10 +160,18 @@ uint64_t IpcHle::HandleNvDrvRequest(uint32_t slot, uint32_t* tls, uint32_t cmd_i
             const uint32_t qfd = args[0];
             const uint32_t qev_id = args[1];
             const uint64_t qkey = (static_cast<uint64_t>(qfd) << 32) | static_cast<uint64_t>(qev_id);
-            uint32_t& qev = nv_query_events_[qkey];
-            if (qev == 0u) {
-                qev = next_event_handle_++; TagEventName(qev, "nvdrv:qev");
-                RegisterGpuSyncptEvent(qev);
+            const auto qkit = nv_fd_kind_.find(qfd);
+            uint32_t qev = 0u;
+            if (qkit != nv_fd_kind_.end() && qkit->second == NvDevKind::Ctrl &&
+                NvCtrlEventSlot(qev_id) < kNvCtrlEventSlots) {
+                qev = NvCtrlEventHandle(qfd, NvCtrlEventSlot(qev_id));
+            } else {
+                uint32_t& mapped = nv_query_events_[qkey];
+                if (mapped == 0u) {
+                    mapped = next_event_handle_++; TagEventName(mapped, "nvdrv:qev");
+                    RegisterGpuSyncptEvent(mapped);
+                }
+                qev = mapped;
             }
             static uint32_t s_nv_qev_logs = 0u;
             if (++s_nv_qev_logs <= 32u) {
@@ -1415,6 +1472,37 @@ uint64_t IpcHle::HandleNvDrvRequest(uint32_t slot, uint32_t* tls, uint32_t cmd_i
                 }
             } else if (io_code == 0x001Bu && dev_kind == NvDevKind::Ctrl) { // NvOsGetConfigU32
                 nv_err = 0x30006u; // ConfigVarNotFound
+            } else if ((io_code == 0x001Cu || io_code == 0x001Fu || io_code == 0x0020u || io_code == 0x0021u) &&
+                       dev_kind == NvDevKind::Ctrl) {
+                // SYNCPT_CLEAR_EVENT_WAIT / ALLOC_EVENT / FREE_EVENT / FREE_EVENT_BATCH
+                uint64_t arg = 0ull;
+                const uint64_t arg_sz = (io_code == 0x0021u) ? 8ull : 4ull;
+                if (out_addr != 0 && out_sz >= arg_sz) {
+                    std::memcpy(&arg, fastmem_base_ + out_addr, static_cast<size_t>(arg_sz));
+                } else if (in_addr != 0 && in_sz >= arg_sz && in_addr <= memory::kFastmemSize - arg_sz) {
+                    std::memcpy(&arg, fastmem_base_ + in_addr, static_cast<size_t>(arg_sz));
+                }
+                if (io_code == 0x0021u) {
+                    for (uint32_t i = 0; i < kNvCtrlEventSlots; ++i) {
+                        if ((arg >> i) & 1ull) DisarmNvCtrlEvent(i);
+                    }
+                    nv_ctrl_event_alloc_mask_ &= ~arg;
+                } else {
+                    const uint32_t ev_slot = (io_code == 0x001Cu) ? NvCtrlEventSlot(static_cast<uint32_t>(arg))
+                                                                  : static_cast<uint32_t>(arg);
+                    if (ev_slot >= kNvCtrlEventSlots) {
+                        nv_err = 0x4u; // NvResult::BadParameter
+                    } else if (io_code == 0x001Fu) {
+                        nv_ctrl_event_alloc_mask_ |= 1ull << ev_slot;
+                    } else {
+                        DisarmNvCtrlEvent(ev_slot);
+                        if (io_code == 0x0020u) {
+                            nv_ctrl_event_alloc_mask_ &= ~(1ull << ev_slot);
+                        } else if (clear_event_fn_) {
+                            clear_event_fn_(signal_event_ctx_, NvCtrlEventHandle(fd, ev_slot));
+                        }
+                    }
+                }
             } else if ((io_code == 0x001Du || io_code == 0x001Eu) && dev_kind == NvDevKind::Ctrl) { // EventWait
                 if (out_addr != 0 && out_sz >= 16) {
                     uint32_t sp_id = 0, thresh = 0, timeout_us = 0;
@@ -1452,57 +1540,42 @@ uint64_t IpcHle::HandleNvDrvRequest(uint32_t slot, uint32_t* tls, uint32_t cmd_i
                                 pthread_mutex_lock(&ipc_mtx_);
                                 if (static_cast<int32_t>(cur_v - thresh) < 0) nv_err = 0x5u; // NvResult::Timeout
                             } else if (IsGpuSyncpt(sp_id)) {
-                                const bool submitted =
-                                    thresh <= __atomic_load_n(&submitted_gpu_syncpt_[sp_id], __ATOMIC_ACQUIRE);
-                                pthread_mutex_unlock(&ipc_mtx_);
-                                const uint64_t t_spg0 = platform::NowNs();
-                                const bool infinite = submitted && (timeout_us == 0xFFFFFFFFu);
-                                const uint64_t wait_us = submitted ? static_cast<uint64_t>(timeout_us)
-                                                                   : std::min<uint64_t>(timeout_us, 50000u);
-                                uint64_t deadline_ns = infinite ? 0ull : (t_spg0 + wait_us * 1000ull);
-                                const uint64_t compile_cap_ns = t_spg0 + 60'000'000'000ull;
-                                uint64_t seen_compile_epoch =
-                                    sched::g_deadline_budget.blocking_compile_epoch.load(std::memory_order_acquire);
-                                pthread_mutex_lock(&gpu_mtx_);
-                                ++active_syncpt1_waiters_;
-                                pthread_cond_signal(&gpu_cv_);
-                                while (!gpu_stop_ &&
-                                       static_cast<int32_t>((cur_v = __atomic_load_n(&syncpoints_[sp_id], __ATOMIC_ACQUIRE)) - thresh) < 0) {
-                                    if (infinite) {
-                                        pthread_cond_wait(&gpu_done_cv_, &gpu_mtx_);
-                                    } else {
-                                        const uint64_t now = platform::NowNs();
-                                        if (now >= deadline_ns) {
-                                            uint64_t ext_ns = 0ull;
-                                            if (submitted && timeout_us > 0u && now < compile_cap_ns) {
-                                                ext_ns = sched::g_deadline_budget.ComputeCompileWaitExtensionNs(
-                                                    wait_us * 1000ull, now, seen_compile_epoch);
-                                            }
-                                            if (ext_ns > 0ull) {
-                                                const uint64_t capped = std::min<uint64_t>(compile_cap_ns, now + ext_ns);
-                                                if (capped > now) {
-                                                    deadline_ns = capped;
-                                                } else {
-                                                    break;
-                                                }
-                                            } else {
-                                                break;
-                                            }
-                                        }
-                                        struct timespec ts {};
-                                        clock_gettime(CLOCK_REALTIME, &ts);
-                                        const uint64_t rem = std::min<uint64_t>(deadline_ns - now, 50'000'000ull);
-                                        ts.tv_sec += static_cast<time_t>(rem / 1'000'000'000ull);
-                                        ts.tv_nsec += static_cast<long>(rem % 1'000'000'000ull);
-                                        if (ts.tv_nsec >= 1'000'000'000l) { ts.tv_sec += 1; ts.tv_nsec -= 1'000'000'000l; }
-                                        pthread_cond_timedwait(&gpu_done_cv_, &gpu_mtx_, &ts);
-                                    }
+                                // Horizon does not block here: the driver arms the event slot, returns Timeout
+                                // with the event id, and the guest waits on the QueryEvent handle.
+                                uint32_t ev_slot = 0u;
+                                std::memcpy(&ev_slot, fastmem_base_ + out_addr + 12, 4);
+                                if (io_code == 0x001Du) {
+                                    pthread_mutex_lock(&gpu_mtx_);
+                                    ev_slot = PickNvCtrlEventSlotLocked(sp_id);
+                                    pthread_mutex_unlock(&gpu_mtx_);
                                 }
-                                if (active_syncpt1_waiters_ > 0u) --active_syncpt1_waiters_;
-                                pthread_mutex_unlock(&gpu_mtx_);
-                                acc_guest_sp_wait_ns_.fetch_add(platform::NowNs() - t_spg0, std::memory_order_relaxed);
-                                pthread_mutex_lock(&ipc_mtx_);
-                                if (static_cast<int32_t>(cur_v - thresh) < 0) nv_err = 0x5u; // NvResult::Timeout
+                                if (ev_slot >= kNvCtrlEventSlots) {
+                                    nv_err = 0x4u; // NvResult::BadParameter
+                                } else {
+                                    const uint32_t ev = NvCtrlEventHandle(fd, ev_slot);
+                                    if (clear_event_fn_) clear_event_fn_(signal_event_ctx_, ev);
+                                    pthread_mutex_lock(&gpu_mtx_);
+                                    cur_v = __atomic_load_n(&syncpoints_[sp_id], __ATOMIC_ACQUIRE);
+                                    if (static_cast<int32_t>(cur_v - thresh) < 0) {
+                                        Syncpt1Waiter& w = syncpt1_waiters_[kNx2SyncptSlots + ev_slot];
+                                        if (!w.active) ++active_syncpt1_waiters_;
+                                        w = {true, sp_id, thresh, ev};
+                                        if (io_code == 0x001Du) nv_ctrl_event_alloc_mask_ |= 1ull << ev_slot;
+                                        if (!gpu_wait_mask_.fetch_or(1u << sp_id, std::memory_order_relaxed))
+                                            gpu_wait_armed_ns_.store(platform::NowNs(), std::memory_order_relaxed);
+                                        sync_trace::Record(
+                                            sync_trace::Kind::WaitArmed, gpu_present_submitted_, 0ull,
+                                            submit_seq_counter_, 0u, kNx2SyncptSlots + ev_slot,
+                                            sync_trace::PackSpScope(static_cast<uint8_t>(sp_id), 1u, 0u, 0u),
+                                            thresh, cur_v, ev, 0u);
+                                        pthread_cond_signal(&gpu_cv_);
+                                        nv_err = 0x5u; // NvResult::Timeout
+                                        cur_v = (io_code == 0x001Du)
+                                                    ? (ev_slot | ((sp_id & 0xFFFu) << 16) | kNvCtrlEventIdValid)
+                                                    : (ev_slot | (sp_id << 4));
+                                    }
+                                    pthread_mutex_unlock(&gpu_mtx_);
+                                }
                             } else if (sp_id >= 30u && sp_id < 46u) {
                                 pthread_mutex_unlock(&ipc_mtx_);
                                 const bool infinite = (timeout_us == 0xFFFFFFFFu);

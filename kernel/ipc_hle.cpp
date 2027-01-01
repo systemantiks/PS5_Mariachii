@@ -631,6 +631,7 @@ void IpcHle::Init(uint8_t* fastmem_base, platform::VideoOut* video_out,
     sem_region_count_ = 0;
     std::fill(std::begin(syncpt1_waiters_), std::end(syncpt1_waiters_), Syncpt1Waiter{});
     active_syncpt1_waiters_ = 0;
+    nv_ctrl_event_alloc_mask_ = 0;
     syncpt_mem_armed_mask_.store(0u, std::memory_order_relaxed);
     syncpt1_poll_req_.store(false, std::memory_order_relaxed);
     native_mems_.clear();

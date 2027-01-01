@@ -370,6 +370,7 @@ struct IpcHleGpuState {
     uint32_t slot_gpu_syncpt_[2][kGpuSyncptEnd]{};
     Syncpt1Waiter syncpt1_waiters_[kSyncptWaiterSlots]{};
     uint32_t active_syncpt1_waiters_ = 0;
+    uint64_t nv_ctrl_event_alloc_mask_ = 0; // ALLOC_EVENT / FREE_EVENT slot ownership
     std::atomic<uint32_t> syncpt_mem_armed_mask_{0};
     std::atomic<bool> syncpt1_poll_req_{false};
     pthread_t gpu_thread_{};
