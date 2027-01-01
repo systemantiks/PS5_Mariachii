@@ -819,7 +819,8 @@ protected:
     void* present_done_user_ = nullptr;
     uint32_t session_gen_ = 0;
     uint64_t next_present_pace_tick_ = 0;
-    uint64_t accelerated_period_ns_ = 0, next_physical_flip_ns_ = 0;
+    uint64_t accelerated_period_ns_ = 0, next_physical_flip_ns_ = 0, physical_flip_early_ns_ = 0;
+    bool offscreen_reports_ = false;
     uint64_t menu_last_present_ = 0;
     unsigned menu_pictures_ = 0;
     bool menu_step_ = false;
@@ -832,6 +833,8 @@ protected:
         bool guest_picture = false;
     };
     static constexpr size_t kMaxPendingPresents = 4;
+    // PendingPresent::swap_idx of a frame that completes without a flip.
+    static constexpr uint32_t kOffscreenPresent = 0xFFFFFFFFu;
     pthread_t present_thread_{};
     bool present_thread_created_ = false;
     bool present_thread_running_ = false;

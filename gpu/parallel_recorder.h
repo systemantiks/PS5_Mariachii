@@ -393,7 +393,13 @@ public:
     void SetMenuStep(bool active);
     bool MenuStepping() const { return menu_step_; }
     bool MenuPictures(uint64_t last, unsigned count) const;
-    void SetFastForward(bool enabled, uint64_t display_period_ns);
+    // Physical flips at most once per display period. A frame up to
+    // early_ns ahead of its period still takes it.
+    void SetFastForward(bool enabled, uint64_t display_period_ns, uint64_t early_ns = 0);
+    // Report frames kept off the display as complete, in order with the flips.
+    void SetOffscreenReports(bool enabled);
+    // Flip on every vblank of a 119.88 Hz output. Returns whether that is active.
+    bool SetHighRefreshOutput(bool enabled);
     void SetDebugState(DebugControlState* dbg) { dbg_state_ = dbg; }
     using PresentPaceFn = recorder::PresentPaceFn;
     using PresentDoneFn = recorder::PresentDoneFn;

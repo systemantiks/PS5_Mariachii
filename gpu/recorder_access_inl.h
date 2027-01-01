@@ -326,9 +326,18 @@ inline bool ParallelRecorder::MenuPictures(uint64_t last, unsigned count) const 
     return menu_step_ && count && menu_last_present_ == last && menu_pictures_ == count;
 }
 
-inline void ParallelRecorder::SetFastForward(bool enabled, uint64_t display_period_ns) {
+inline void ParallelRecorder::SetFastForward(bool enabled, uint64_t display_period_ns, uint64_t early_ns) {
     accelerated_period_ns_ = enabled ? display_period_ns : 0;
+    physical_flip_early_ns_ = enabled ? early_ns : 0;
     next_physical_flip_ns_ = 0;
+}
+
+inline void ParallelRecorder::SetOffscreenReports(bool enabled) {
+    offscreen_reports_ = enabled;
+}
+
+inline bool ParallelRecorder::SetHighRefreshOutput(bool enabled) {
+    return ctx_ != nullptr && ctx_->SetHighRefreshOutput(enabled);
 }
 
 inline void ParallelRecorder::SetPresentPaceHook(PresentPaceFn fn, void* user) {

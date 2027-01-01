@@ -1187,12 +1187,31 @@ FrameTimings ParallelRecorder::FinalizeAndSubmitFrame(FrameSubmitState& fst) {
             }
         }
     } else if (ok) {
+        const uint64_t pace_tick = next_present_pace_tick_;
+        const uint64_t pres_seq = next_present_seq_;
         next_present_pace_tick_ = 0;
         next_present_seq_ = 0;
         ++gpu_submit_seq_;
         if ((fst.present_wsi && !fst.offscreen_present) || !ctx_->has_swapchain) {
             ++wsi_frames_presented_;
             platform::StallWatchdog::OnFramePresented();
+        }
+        // A target frame rate above the display refresh keeps every other
+        // frame off the screen. Those frames still complete on the pacing
+        // grid, so frame intervals describe the game and not the display.
+        if (offscreen_reports_ && fst.offscreen_present && !fst.menu_step && pres_seq != 0 &&
+            present_done_fn_ != nullptr) {
+            const bool queued = !fst.sync_wait && present_pace_fn_ != nullptr &&
+                EnqueueAsyncPresent(kOffscreenPresent, VK_NULL_HANDLE, pace_tick, pres_seq, false);
+            if (!queued) {
+                FlushPendingPresents();
+                if (present_pace_fn_ != nullptr && pace_tick != 0) {
+                    const uint64_t t_pw0 = platform::NowNs();
+                    present_pace_fn_(pace_tick, present_pace_user_);
+                    pace_wait_ns = platform::NowNs() - t_pw0;
+                }
+                present_done_fn_(pres_seq, platform::NowNs(), 0.0, present_done_user_);
+            }
         }
     }
 #if !defined(MARIACHII_PUBLIC_BUILD)

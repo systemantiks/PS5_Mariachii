@@ -620,6 +620,17 @@ void ParallelRecorder::PresentThreadLoop() {
         if (present_pace_fn_ != nullptr && item.pace_tick != 0) {
             present_pace_fn_(item.pace_tick, present_pace_user_);
         }
+        if (item.swap_idx == kOffscreenPresent) {
+            // Rendered but kept off the display: nothing to flip.
+            if (present_done_fn_ != nullptr) {
+                present_done_fn_(item.pres_seq, platform::NowNs(), 0.0, present_done_user_);
+            }
+            pthread_mutex_lock(&present_mtx_);
+            present_active_ = false;
+            pthread_cond_broadcast(&present_space_cv_);
+            pthread_mutex_unlock(&present_mtx_);
+            continue;
+        }
         const uint64_t t_qp0 = platform::NowNs();
         VkPresentInfoKHR pi{};
         pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;

@@ -787,6 +787,9 @@ void ParallelRecorder::ShutdownPresentation() {
     StopPresentThread();
     SetPresentPaceHook(nullptr, nullptr);
     SetPresentDoneHook(nullptr, nullptr);
+    // A 120 FPS target may have left the output flipping on every vblank.
+    // The launcher and the next session expect the ~60 Hz cadence.
+    (void)SetHighRefreshOutput(false);
 }
 
 void ParallelRecorder::Shutdown() {

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Mihawk <https://github.com/mihawk-99>
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include "kernel/frame_pace.h"
 #include "kernel/frame_timeline.h"
 #include "kernel/cpu_trace.h"
 #include "gpu/attachment.hpp"
@@ -223,13 +224,8 @@ FrameTimings ParallelRecorder::RenderFrameParallel(const std::vector<PassBatch>&
     if (!menu_step && accelerated_period_ns_ && present_wsi && ctx_->has_swapchain && ctx_->swapchain_can_transfer_dst &&
         ctx_->CmdBlitImage && swapchain_rt_va_ && !do_shot && !do_full_scan && !do_gpu_prof &&
         live_pass_draws < 0 && !live_cs_info_va) {
-        const uint64_t now = platform::NowNs();
-        offscreen_present = now < next_physical_flip_ns_;
-        if (!offscreen_present) {
-            if (!next_physical_flip_ns_ || now - next_physical_flip_ns_ >= accelerated_period_ns_)
-                next_physical_flip_ns_ = now;
-            next_physical_flip_ns_ += accelerated_period_ns_;
-        }
+        offscreen_present = !kernel::frame_pace::TakeDisplayPeriod(
+            platform::NowNs(), accelerated_period_ns_, physical_flip_early_ns_, &next_physical_flip_ns_);
     }
     const bool use_wsi = present_wsi && ctx_->has_swapchain && !offscreen_present;
     const bool blit_wsi_early = (use_wsi && ctx_->swapchain_can_transfer_dst && ctx_->CmdBlitImage != nullptr);
