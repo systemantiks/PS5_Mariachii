@@ -433,7 +433,9 @@ void PerfOverlay::DrawCounters(OverlayMode mode) {
     const auto actual = ::mariachii::hot::GlobalHotConfig().TelemetrySnapshot().sim_dm_ballast_actual_mib;
     const bool extended = full && simulated;
     char hardware[48];
-    std::snprintf(hardware, sizeof(hardware), "%s", simulated ? "PS5 FAT/SLIM" : "PS5 PRO");
+    const auto console = ::mariachii::platform::DetectConsoleModel();
+    std::snprintf(hardware, sizeof(hardware), "%s",
+                  simulated ? "PS5 FAT/SLIM" : ::mariachii::platform::ConsoleModelName(console));
     if (extended && actual && gpu_scale > 100) {
         if (actual % 1024 == 0)
             std::snprintf(hardware, sizeof(hardware), "PS5 FAT/SLIM -%uG %u%%", actual / 1024, gpu_scale);
@@ -444,7 +446,8 @@ void PerfOverlay::DrawCounters(OverlayMode mode) {
     } else if (extended && gpu_scale > 100) {
         std::snprintf(hardware, sizeof(hardware), "PS5 FAT/SLIM %u%%", gpu_scale);
     }
-    const float hw_width = extended ? 135.f : simulated ? 110.f : 82.f;
+    const float hw_width = extended ? 135.f : simulated ? 110.f
+                           : console == ::mariachii::platform::ConsoleModel::Pro ? 82.f : 52.f;
     const float dev_ver_w = full ? std::min(136.f, r.MeasureText(MARIACHII_DISPLAY_VERSION, 15.5f, true)) : 0.f;
     const float hw_x = full ? std::max(247.f, 171.f + dev_ver_w + 10.f) : compact ? 151.f : w - 50;
     if (!full && !compact) panel_w += hw_width + 12;

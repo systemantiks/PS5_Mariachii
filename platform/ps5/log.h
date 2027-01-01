@@ -27,6 +27,19 @@ size_t CopyLogTailAsyncSafe(char* dst, size_t cap);
 void UpdateCachedDmStats(uint64_t total_bytes, uint64_t free_bytes, uint64_t largest_bytes);
 bool GetCachedDmStats(uint64_t* out_free_bytes, uint64_t* out_largest_bytes = nullptr,
                       uint64_t* out_total_bytes = nullptr);
+
+// Console identification from the title Direct Memory pool: PS5 Pro exposes 12.81 GiB (13.19 GiB stock),
+// PS5 / PS5 Slim 11.63 GiB with the same param.json, so the pool size tells them apart.
+enum class ConsoleModel : uint8_t { Unknown = 0, Base, Pro };
+inline constexpr uint64_t kProDmPoolFloorBytes = 12500ull << 20;
+inline ConsoleModel DetectConsoleModel() {
+    uint64_t total = 0;
+    if (!GetCachedDmStats(nullptr, nullptr, &total) || total == 0u) return ConsoleModel::Unknown;
+    return total >= kProDmPoolFloorBytes ? ConsoleModel::Pro : ConsoleModel::Base;
+}
+inline const char* ConsoleModelName(ConsoleModel model) {
+    return model == ConsoleModel::Pro ? "PS5 PRO" : "PS5";
+}
 inline std::atomic<uint64_t>& GlobalUnpackFaultCounter() {
     static std::atomic<uint64_t> c{0};
     return c;
