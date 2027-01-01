@@ -6,6 +6,71 @@
 
 namespace mariachii::replay_detail {
 
+static bool TestShaderRemap(gpu::ParallelRecorder& rec, uint8_t* memory) {
+    // Three GPU pages across a dirty-table boundary, with an EXIT on the last page.
+    constexpr uint64_t code = 0x4c03ff0, middle = code + 16, end = middle + 4096;
+    constexpr uint32_t exit_op[] = {0x0000794du, 0u, 0x03800000u, 0x000fea00u};
+    std::memcpy(memory + end, exit_op, sizeof(exit_op));
+    struct Mapping {
+        uint8_t* base;
+        uint64_t middle_cpu;
+        size_t reads = 0;
+    } mapping{memory, middle};
+    auto translate = [](uint64_t va, void* ctx) -> uint64_t {
+        auto& m = *static_cast<Mapping*>(ctx);
+        return va >= middle && va < end ? m.middle_cpu + (va - middle) : va;
+    };
+    rec.SetSafeReadGuestCpu([](uint64_t va, void* dst, size_t bytes, void* ctx) {
+        auto& m = *static_cast<Mapping*>(ctx);
+        ++m.reads;
+        std::memcpy(dst, m.base + va, bytes);
+        return true;
+    }, &mapping);
+    std::vector<uint8_t> dirty(cpu::kDirtyPageEntries);
+    rec.SetDirtyPageTable(dirty.data());
+    auto stamp = [&] {
+        rec.RecordShaderCodeStamp(code, code, memory, translate, &mapping, true, false);
+    };
+    auto verify = [&](uint64_t epoch, bool force = false) {
+        mapping.reads = 0;
+        rec.SetGpuTlbEpoch(epoch);
+        rec.VerifyCachedShaders(memory, translate, &mapping, force);
+        return rec.OverlapsExactShaderSpan(end, end + 16);
+    };
+    stamp();
+    bool ok = verify(1);
+    ok &= verify(2) && !mapping.reads;  // unrelated mapping, no code reads
+    ok &= verify(3, true) && mapping.reads == 3;
+    rec.SetDirtyPageTable(nullptr);
+    ok &= verify(4) && mapping.reads == 3;
+    rec.SetDirtyPageTable(dirty.data());
+    dirty[end >> cpu::kDirtyPageShift] = cpu::kDirtyPageCpuBit;
+    memory[end + 8] ^= 1;
+    ok &= !verify(5) && mapping.reads == 3;
+    memory[end + 8] ^= 1;
+    dirty[end >> cpu::kDirtyPageShift] = 0;
+    stamp();
+    mapping.middle_cpu += 0x10000;
+    memory[mapping.middle_cpu] = 1;
+    ok &= !verify(6);
+    stamp();  // Discontiguous backing must keep taking the full verification path.
+    ok &= verify(7) && mapping.reads == 3;
+    memory[mapping.middle_cpu] = 0;
+    ok &= !verify(8);
+    mapping.middle_cpu = middle;
+    stamp();
+    dirty[code >> cpu::kDirtyPageShift] = cpu::kDirtyPageGpuReadbackBit;
+    ok &= verify(9) && mapping.reads == 3;
+    dirty[code >> cpu::kDirtyPageShift] = 0;
+    mapping.middle_cpu += 0x10000;  // Same bytes, different dirty-page coverage.
+    ok &= !verify(10, true);
+    rec.SetSafeReadGuestCpu(nullptr, nullptr);
+    rec.SetDirtyPageTable(nullptr);
+    rec.SetGpuTlbEpoch(0);
+    std::memset(memory + end, 0, sizeof(exit_op));
+    return ok;
+}
+
 int RunVkMultiFrameSelfTest(bool force_sw, uint32_t serial_ns_limit) {
     const uint64_t t0 = platform::NowNs();
     if (force_sw) {
@@ -122,6 +187,10 @@ int RunVkMultiFrameSelfTest(bool force_sw, uint32_t serial_ns_limit) {
     };
 
     int errs = 0;
+    if (!TestShaderRemap(rec, fastmem)) {
+        std::fprintf(stderr, "vk-self-test FAIL: shader page remap and dirty tracking\n");
+        ++errs;
+    }
     // Exercise the transition high-water mark plus deferred 64 KiB worker requests
     // in each frame slot. The following BeginFrame resets the bump pointer.
     for (uint32_t slot = 0; slot < gpu::ParallelRecorder::kUboSlots; ++slot) {

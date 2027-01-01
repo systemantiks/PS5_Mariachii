@@ -859,6 +859,11 @@ uint32_t ParallelRecorder::VerifyCachedShaders(const uint8_t* fastmem_base, Tran
         return 0u;
     }
     const bool tlb_changed = (cur_tlb_epoch_ != last_verified_shader_tlb_epoch_);
+    // Streaming resources also advance the global mapping epoch. When that
+    // is the only signal, check translations before reading shader bytes.
+    const bool mapping_only = tlb_changed && last_verified_shader_tlb_epoch_ != UINT64_MAX &&
+                              !shader_range_dirty_ && !force_check && !shader_cache_inval_requested_ &&
+                              translate_va && HasDirtyPageTracking();
     const bool range_dirty = shader_range_dirty_ || tlb_changed ||
                              ((force_check || shader_cache_inval_requested_) && !HasDirtyPageTracking());
     shader_range_dirty_ = false;
@@ -886,10 +891,27 @@ uint32_t ParallelRecorder::VerifyCachedShaders(const uint8_t* fastmem_base, Tran
             changed.push_back(st.gpu_va);
             continue;
         }
+        constexpr uint64_t page_size = 4096;
+        constexpr uint64_t page_mask = page_size - 1;
+        if (mapping_only && st.cpu_contiguous && ((st.gpu_va ^ st.cpu_va) & page_mask) == 0 &&
+            !IsDirtyPageRange(st.cpu_va, st.bytes)) {
+            // The first page matched above. Check every subsequent page,
+            // including an interior remap between two unchanged endpoints.
+            for (uint64_t off = page_size - (st.gpu_va & page_mask); off < st.bytes; off += page_size) {
+                if (translate_va(st.gpu_va + off, user) != st.cpu_va + off) {
+                    changed.push_back(st.gpu_va);
+                    break;
+                }
+            }
+            continue;
+        }
         uint32_t hashed = 0u;
+        bool contiguous = true;
         const uint64_t cur_h = HashShaderCodeAtVa(fastmem_base, st.gpu_va, cur_cpu, translate_va, user, st.bytes, &hashed,
-                                                  nullptr, nullptr, safe_read_guest_cpu_, safe_read_guest_cpu_user_);
-        if (hashed != st.bytes || cur_h != st.hash) {
+                                                  &contiguous, nullptr, safe_read_guest_cpu_, safe_read_guest_cpu_user_);
+        // A newly split mapping invalidates the cached dirty range even if
+        // the replacement page currently contains identical instructions.
+        if (hashed != st.bytes || cur_h != st.hash || (st.cpu_contiguous && !contiguous)) {
             changed.push_back(st.gpu_va);
         }
     }
