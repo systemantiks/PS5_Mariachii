@@ -16,7 +16,7 @@
 namespace mariachii::state {
 
 inline constexpr uint32_t kTagIpc = 0x31435049u; // "IPC1" LE
-inline constexpr uint32_t kIpcSectionVersion = 4u;
+inline constexpr uint32_t kIpcSectionVersion = 5u;
 
 inline constexpr size_t kMaxIpcHandles = 1024u;
 inline constexpr size_t kMaxIpcDomainObjs = 8192u;
@@ -42,6 +42,8 @@ inline constexpr uint32_t kKeyboardApplet = 0x11u;
 inline constexpr uint32_t kAmAppletAccessor = 10u, kAmStorage = 11u, kAmStorageAccessor = 12u;
 inline constexpr size_t kMaxIpcNifmRequests = 64u;
 inline constexpr size_t kMaxIpcMmSessions = 64u;
+inline constexpr size_t kIpcSockets = 128u;
+inline constexpr int32_t kMaxIpcSocketFd = 120;
 
 struct IpcHandleRecord {
     uint32_t slot = 0;
@@ -314,6 +316,15 @@ struct IpcSnapshot {
     std::vector<IpcNifmRequestRecord> nifm_requests;
     std::vector<IpcMmSessionRecord> mm_sessions;
     uint32_t mm_next_request_id = 1u;
+
+    // The offline socket model. No descriptor is backed by a host socket, so
+    // the whole table survives a restore. Absent before section version 5.
+    int32_t bsd_next_fd = 1;
+    uint64_t bsd_loopback_mask = 0;
+    uint32_t bsd_sock_type[kIpcSockets]{};
+    uint32_t bsd_sock_proto[kIpcSockets]{};
+    uint32_t bsd_fd_flags[kIpcSockets]{};
+    uint8_t bsd_nonblock[kIpcSockets]{};
 };
 
 bool ValidateIpcSnapshot(const IpcSnapshot& snap, std::string* err = nullptr);

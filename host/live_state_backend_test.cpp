@@ -1383,12 +1383,15 @@ int TestSocketWaitCheckpoint(const std::string& root) {
     constexpr uint64_t timeout_ns = 400'000'000u;
     // A guest thread polls from its own message buffer and is woken by a write.
     // The main thread selects through a user buffer and runs out its timeout.
+    // A woken select reports a descriptor only while the session knows it as loopback.
     struct Case {
         bool select, timed, main;
     };
-    for (const Case wait : {Case{false, false, false}, Case{true, true, true}}) {
-        const auto path = root + (wait.select ? "/select.sol" : "/poll.sol");
+    unsigned index = 0;
+    for (const Case wait : {Case{false, false, false}, Case{true, true, true}, Case{true, false, false}}) {
+        const auto path = root + "/wait" + std::to_string(index++) + ".sol";
         uint64_t request = 0, input = 0, done = 0, issued = 0;
+        uint32_t bsd = 0, fd = 0;
         for (bool restore : {false, true}) {
             auto mem = std::make_unique<memory::GuestMemory>();
             auto jit = std::make_unique<cpu::A64Jit>();
@@ -1417,24 +1420,30 @@ int TestSocketWaitCheckpoint(const std::string& root) {
                 return 0;
             };
             std::string error;
+            auto* msg = reinterpret_cast<uint32_t*>(mem->FastmemBase() + control);
             if (restore) {
                 CHECK(session.PrepareLoad(path, &error) && session.RestoreFromFile(path, &error));
                 CHECK(at() != 0);
                 kern->ContinueLoadedWait(st);
                 if (wait.main) answered();
                 CHECK(!finished());
+                // The descriptors the guest still holds keep their meaning and their numbers.
+                BuildCmifReq(msg, 8, &fd, 1); // Recv: nothing queued on loopback, not a lost connection.
+                CHECK(!ipc.SendSyncRequest(bsd, control) && ReadCmifResp(msg, false).words[1] == 35);
+                const uint32_t stream[]{2, 1, 0};
+                BuildCmifReq(msg, 2, stream, 3); // Socket
+                CHECK(!ipc.SendSyncRequest(bsd, control) && ReadCmifResp(msg, false).words[0] == fd + 1);
             } else {
-                auto* msg = reinterpret_cast<uint32_t*>(mem->FastmemBase() + control);
                 std::strcpy(reinterpret_cast<char*>(msg), "sm:");
                 uint32_t sm = 0, name[2]{};
                 CHECK(!ipc.ConnectToNamedPort(&sm, control) && sm);
                 std::memcpy(name, "bsd:u", 5);
                 BuildCmifReq(msg, 1, name, 2);
                 CHECK(!ipc.SendSyncRequest(sm, control));
-                const auto bsd = ReadCmifResp(msg, false).move_h;
+                bsd = ReadCmifResp(msg, false).move_h;
                 BuildCmifReq(msg, 12, nullptr, 0); // Accept yields a loopback descriptor.
                 CHECK(bsd && !ipc.SendSyncRequest(bsd, control));
-                const auto fd = ReadCmifResp(msg, false).words[0];
+                fd = ReadCmifResp(msg, false).words[0];
                 CHECK(fd && fd < 63);
 
                 cpu::CpuState ctl{};

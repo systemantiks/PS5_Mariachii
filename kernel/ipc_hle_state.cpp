@@ -592,6 +592,18 @@ bool IpcHle::CaptureIpcSnapshot(state::IpcSnapshot& out, std::string* err) {
     }
     out.mm_next_request_id = mm_next_request_id_;
 
+    // Requests change these under ipc_mtx_. A parked poll or select holds neither lock.
+    static_assert(sizeof(out.bsd_sock_type) == sizeof(bsd_sock_type_) &&
+                  sizeof(out.bsd_sock_proto) == sizeof(bsd_sock_proto_) &&
+                  sizeof(out.bsd_fd_flags) == sizeof(bsd_fd_flags_) &&
+                  sizeof(out.bsd_nonblock) == sizeof(bsd_nonblock_));
+    out.bsd_next_fd = bsd_next_fd_;
+    out.bsd_loopback_mask = bsd_loopback_mask_;
+    std::memcpy(out.bsd_sock_type, bsd_sock_type_, sizeof(out.bsd_sock_type));
+    std::memcpy(out.bsd_sock_proto, bsd_sock_proto_, sizeof(out.bsd_sock_proto));
+    std::memcpy(out.bsd_fd_flags, bsd_fd_flags_, sizeof(out.bsd_fd_flags));
+    for (size_t fd = 0; fd < state::kIpcSockets; ++fd) out.bsd_nonblock[fd] = bsd_nonblock_[fd] ? 1u : 0u;
+
     pthread_mutex_unlock(&ipc_mtx_);
     return state::ValidateIpcSnapshot(out, err);
 }
@@ -917,6 +929,13 @@ bool IpcHle::RestoreIpcSnapshot(const state::IpcSnapshot& snap, std::string* err
         mm_sessions_.push_back({ms.module, ms.request_id, ms.min, ms.max, ms.auto_clear});
     }
     mm_next_request_id_ = snap.mm_next_request_id;
+
+    bsd_next_fd_ = snap.bsd_next_fd;
+    bsd_loopback_mask_ = snap.bsd_loopback_mask;
+    std::memcpy(bsd_sock_type_, snap.bsd_sock_type, sizeof(bsd_sock_type_));
+    std::memcpy(bsd_sock_proto_, snap.bsd_sock_proto, sizeof(bsd_sock_proto_));
+    std::memcpy(bsd_fd_flags_, snap.bsd_fd_flags, sizeof(bsd_fd_flags_));
+    for (size_t fd = 0; fd < state::kIpcSockets; ++fd) bsd_nonblock_[fd] = snap.bsd_nonblock[fd] != 0u;
 
     pthread_mutex_unlock(&ipc_mtx_);
     return true;

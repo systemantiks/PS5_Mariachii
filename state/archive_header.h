@@ -23,7 +23,7 @@ struct Preview {
 inline constexpr uint64_t kMagicV2 = 0x32544154534c4f53ull; // "SOLSTAT2" LE
 inline constexpr uint32_t kFormatVersion = 2;
 // Bump only when changing serialized field order/meaning in state/*.cpp.
-inline constexpr uint32_t kStateWireRevision = 6u;
+inline constexpr uint32_t kStateWireRevision = 7u;
 inline constexpr size_t kBlockSize = 1u << 20;
 inline constexpr size_t kMaxPreviewBytes = 512u << 10;
 inline constexpr uint64_t kArchiveLimitBytes = 64ull << 30;

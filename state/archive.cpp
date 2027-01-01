@@ -373,7 +373,7 @@ uint64_t Process::LayoutFingerprint() {
     return h;
 }
 
-static uint64_t SchemaFingerprint(uint32_t wire_revision, uint32_t audio_hid_version) {
+static uint64_t SchemaFingerprint(uint32_t wire_revision, uint32_t ipc_version, uint32_t audio_hid_version) {
     auto mix = [](uint64_t& h, uint64_t v) {
         h ^= v;
         h *= 1099511628211ull;
@@ -381,7 +381,7 @@ static uint64_t SchemaFingerprint(uint32_t wire_revision, uint32_t audio_hid_ver
     uint64_t h = 14695981039346656037ull;
     mix(h, wire_revision);
     mix(h, kFormatVersion);
-    mix(h, kIpcSectionVersion);
+    mix(h, ipc_version);
     mix(h, kFsSectionVersion);
     mix(h, audio_hid_version);
     mix(h, kGpuSectionVersion);
@@ -406,22 +406,34 @@ static uint64_t SchemaFingerprint(uint32_t wire_revision, uint32_t audio_hid_ver
 }
 
 uint64_t Archive::SchemaVersion() {
-    return SchemaFingerprint(kStateWireRevision, kAudioHidSectionVersion);
+    return SchemaFingerprint(kStateWireRevision, kIpcSectionVersion, kAudioHidSectionVersion);
 }
 
-// Revision 5 has the same layouts except for the missing six-axis fields.
-// Match the complete fingerprint so that other section and ABI checks still apply.
+// Revision 6 has the same layouts except for the missing socket descriptors.
+// Revision 5 also lacks the six-axis fields. Match the complete fingerprint
+// so that other section and ABI checks still apply.
+static uint64_t LegacyIpcSchema() {
+    return SchemaFingerprint(6u, 4u, 3u);
+}
+
 static uint64_t LegacyAudioHidSchema() {
-    return SchemaFingerprint(5u, 2u);
+    return SchemaFingerprint(5u, 4u, 2u);
 }
 
 bool MatchesArchiveSchema(uint64_t stored, uint64_t expected) {
     return !expected || stored == expected ||
-           (expected == Archive::SchemaVersion() && stored == LegacyAudioHidSchema());
+           (expected == Archive::SchemaVersion() &&
+            (stored == LegacyIpcSchema() || stored == LegacyAudioHidSchema()));
 }
 
 uint32_t Archive::AudioHidVersion() const {
     return Reading() && impl_->h.schema == LegacyAudioHidSchema() ? 2u : kAudioHidSectionVersion;
+}
+
+uint32_t Archive::IpcVersion() const {
+    const bool legacy =
+        Reading() && (impl_->h.schema == LegacyIpcSchema() || impl_->h.schema == LegacyAudioHidSchema());
+    return legacy ? 4u : kIpcSectionVersion;
 }
 
 void Archive::SetFlags(uint32_t flags) {

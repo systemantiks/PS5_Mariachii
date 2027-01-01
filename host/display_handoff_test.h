@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -832,6 +833,89 @@ class DisplayHandoffTest {
                 byte_limit && event_limit, __LINE__);
     }
 
+    // The socket model is plain data with no host socket behind it. A state
+    // keeps the whole descriptor table, and one written before section
+    // version 5 still loads and leaves the table as a fresh session starts it.
+    static void SocketTable() {
+        using namespace state;
+        using Bytes = std::vector<uint8_t>;
+        auto model = [](const IpcHle& ipc, bool used) {
+            return ipc.bsd_next_fd_ == (used ? 7 : 1) && ipc.bsd_loopback_mask_ == (used ? 0x48u : 0u) &&
+                   ipc.bsd_sock_type_[6] == (used ? 2u : 0u) && ipc.bsd_sock_proto_[6] == (used ? 17u : 0u) &&
+                   ipc.bsd_fd_flags_[3] == (used ? 0x800u : 0u) && ipc.bsd_nonblock_[3] == used;
+        };
+        Bytes ram(0x100000);
+        auto ipc = std::make_unique<IpcHle>();
+        ipc->Init(ram.data(), nullptr);
+        Require(model(*ipc, false), __LINE__);
+        ipc->bsd_next_fd_ = 7;
+        ipc->bsd_loopback_mask_ = 0x48;
+        ipc->bsd_sock_type_[6] = 2;
+        ipc->bsd_sock_proto_[6] = 17;
+        ipc->bsd_fd_flags_[3] = 0x800;
+        ipc->bsd_nonblock_[3] = true;
+
+        char path[] = "/tmp/mariachii-sockets-XXXXXX";
+        Require(mkdtemp(path) != nullptr, __LINE__);
+        const auto file = std::string(path) + "/ipc.sol";
+        constexpr Identity key{1, 2, 3};
+        constexpr size_t table = sizeof(IpcSnapshot::bsd_next_fd) + sizeof(IpcSnapshot::bsd_loopback_mask) +
+                                 sizeof(IpcSnapshot::bsd_sock_type) + sizeof(IpcSnapshot::bsd_sock_proto) +
+                                 sizeof(IpcSnapshot::bsd_fd_flags) + sizeof(IpcSnapshot::bsd_nonblock);
+        Preview preview;
+        Bytes prefix;
+        uint8_t fields[table]{};
+        {
+            IpcSnapshot snapshot;
+            Archive out;
+            Require(ipc->CaptureIpcSnapshot(snapshot) && out.Create(file, key, Preview{1, 1, {1}}) &&
+                    IpcState::Transfer(out, snapshot) && out.Finish(), __LINE__);
+            Archive src;
+            Require(src.Open(file, key, preview) && src.BeginSection(kTagIpc, 5) && src.Length() > 16 + table,
+                    __LINE__);
+            prefix.resize(src.Length() - 16 - table);
+            Require(src.Bytes(prefix.data(), prefix.size()) && src.Value(fields) && src.EndSection(kTagIpc) &&
+                    src.Finish(), __LINE__);
+        }
+        // Rebuild the section as either version wrote it, under either header schema.
+        constexpr uint64_t previous = 0x229b410e55150cdfull; // The host schema of wire revision 6.
+        const auto current = Archive::SchemaVersion();
+        Require(current != previous, __LINE__);
+        auto load = [&](uint32_t version, uint64_t schema, IpcSnapshot& loaded) {
+            {
+                Archive dst;
+                Require(dst.Create(file, key, preview), __LINE__);
+                dst.SetFlags(kSecIpc);
+                Require(dst.BeginSection(kTagIpc, version) && dst.Bytes(prefix.data(), prefix.size()) &&
+                        (version < 5 || dst.Value(fields)) && dst.EndSection(kTagIpc) && dst.Finish(), __LINE__);
+            }
+            HeaderV2 header;
+            std::fstream io(file, std::ios::binary | std::ios::in | std::ios::out);
+            Require(bool(io.read(reinterpret_cast<char*>(&header), sizeof(header))), __LINE__);
+            header.schema = schema;
+            header.header_crc = Crc32(&header, offsetof(HeaderV2, header_crc));
+            Require(bool(io.seekp(0).write(reinterpret_cast<const char*>(&header), sizeof(header))), __LINE__);
+            io.close();
+            Archive in;
+            return in.Open(file, key, preview) && IpcState::Transfer(in, loaded) && in.Finish();
+        };
+        IpcSnapshot kept, older, bad;
+        Require(load(5, current, kept) && load(4, previous, older), __LINE__);
+        Require(!load(5, previous, bad) && !load(4, current, bad) && !load(4, previous ^ 1, bad), __LINE__);
+        const int32_t past_end = kMaxIpcSocketFd + 1;
+        std::memcpy(fields, &past_end, sizeof(past_end));
+        Require(!load(5, current, bad), __LINE__);
+        Require(unlink(file.c_str()) == 0 && rmdir(path) == 0, __LINE__);
+
+        auto fresh = std::make_unique<IpcHle>();
+        fresh->Init(ram.data(), nullptr);
+        fresh->SetPlayback(0);
+        Require(fresh->RestoreIpcSnapshot(kept) && model(*fresh, true), __LINE__);
+        Require(fresh->RestoreIpcSnapshot(older) && model(*fresh, false), __LINE__);
+        fresh->Shutdown();
+        ipc->Shutdown();
+    }
+
 public:
 #ifdef MARIACHII_SOL_SESSION_TEST
     static bool MatchesCaptureFormat(const gpu::ParallelRecorder& r) {
@@ -923,6 +1007,7 @@ public:
         Require(save(error), __LINE__);
         Require(decoder_rejected && channel_rejected, __LINE__);
         AppletState(ipc, save);
+        SocketTable();
     }
 
     static void WaitOutput(IpcHle& ipc, IpcHle::VdecSession& session, uint32_t sp) {

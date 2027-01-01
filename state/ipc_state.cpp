@@ -188,11 +188,16 @@ bool ValidateIpcSnapshot(const IpcSnapshot& snap, std::string* err) {
         }
     }
 
+    if (snap.bsd_next_fd < 1 || snap.bsd_next_fd > kMaxIpcSocketFd ||
+        std::any_of(std::begin(snap.bsd_nonblock), std::end(snap.bsd_nonblock), [](uint8_t v) { return v > 1u; }))
+        return SetErr(err, "Invalid IPC socket table");
+
     return true;
 }
 
 bool IpcState::Transfer(Archive& ar, IpcSnapshot& snap, std::string* err) {
-    if (!ar.BeginSection(kTagIpc, kIpcSectionVersion)) return SetErr(err, ar.Error());
+    const uint32_t version = ar.IpcVersion();
+    if (!ar.BeginSection(kTagIpc, version)) return SetErr(err, ar.Error());
     if (!ar.Reading()) {
         std::string v_err;
         if (!ValidateIpcSnapshot(snap, &v_err)) {
@@ -418,6 +423,11 @@ bool IpcState::Transfer(Archive& ar, IpcSnapshot& snap, std::string* err) {
         if (!ar(ms.module, ms.request_id, ms.min, ms.max, ms.auto_clear)) return SetErr(err, ar.Error());
     }
     if (!ar(snap.mm_next_request_id)) return SetErr(err, ar.Error());
+
+    // An older state leaves the socket model as a fresh session starts it.
+    if (version >= 5u && !ar(snap.bsd_next_fd, snap.bsd_loopback_mask, snap.bsd_sock_type, snap.bsd_sock_proto,
+                             snap.bsd_fd_flags, snap.bsd_nonblock))
+        return SetErr(err, ar.Error());
 
     if (!ar.EndSection(kTagIpc)) return SetErr(err, ar.Error());
     std::string v_err;

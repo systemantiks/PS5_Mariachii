@@ -28,6 +28,7 @@ public:
 
     static uint64_t SchemaVersion();
     uint32_t AudioHidVersion() const;
+    uint32_t IpcVersion() const;
 
     // Header inspection never reads guest data. Verify checks the complete
     // stored stream before leaving a running session for an in-process load.
