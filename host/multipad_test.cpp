@@ -476,11 +476,97 @@ int TestIpcHleEightPlayerHidAndControllerSupport() {
     return 0;
 }
 
+// A button layout translates physical samples only. Pads driven through the
+// debug server already name guest buttons and must reach the guest unchanged.
+int TestButtonLayoutInputPaths() {
+#define PAD_CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL: button layout:%d: %s\n", __LINE__, #x); return 1; } } while (0)
+    constexpr uint32_t cross = 0x4000, circle = 0x2000, square = 0x8000, triangle = 0x1000;
+    constexpr uint64_t a = 1, b = 2, x = 4, y = 8; // Guest pad bits.
+    constexpr uint64_t hid_va = 0x10000;
+    mariachii_host_reset_mock_pads();
+    auto send = [](uint32_t player, uint32_t buttons) {
+        const auto pad = MakePad(buttons, 128, 128, 128, 128);
+        mariachii_host_set_mock_pad(player, static_cast<int32_t>(100 + player), platform::kPadPortStandard, &pad,
+                                    true);
+    };
+    send(0, 0);
+    send(1, 0);
+    std::vector<uint8_t> ram(0x100000);
+    auto ipc = std::make_unique<kernel::IpcHle>();
+    ipc->Init(ram.data(), nullptr, nullptr, nullptr, nullptr);
+    gpu::DebugControlState dbg{};
+    ipc->SetDebugState(&dbg);
+    ipc->PopulateSharedMemory(kernel::IpcHle::kHidShmemHandle, hid_va, kernel::IpcHle::kHidShmemSize);
+    // Release before every press. A new layout stays gated until the first pad is neutral.
+    auto hold = [&](uint32_t first, uint32_t second) {
+        for (const bool pressed : {false, true}) {
+            send(0, pressed ? first : 0);
+            send(1, pressed ? second : 0);
+            ipc->TickVsync();
+        }
+    };
+    auto guest = [&](uint32_t player) {
+        const auto* lifo = ram.data() + hid_va + 0x9a00 + player * 0x5000 + 0x28;
+        return ReadU64(lifo + 0x30 + ReadU64(lifo + 0x10) * 0x30);
+    };
+    auto remote = [&](uint32_t player, uint64_t buttons) {
+        dbg.remote_pads[player].btns.store(buttons);
+        dbg.remote_pads[player].until_ns.store(buttons ? UINT64_MAX : 0);
+    };
+
+    // The standard layout follows position: Cross is B, Circle is A, Square is Y, Triangle is X.
+    hold(cross | square, circle | triangle);
+    PAD_CHECK(guest(0) == (b | y) && guest(1) == (a | x));
+
+    // The profile layout with A on Cross swaps A and B for every player. X and Y stay in place.
+    ipc->SetUiRuntimeConfig(ui::PadMap::Default(false), 10, 0, nullptr);
+    hold(cross | square, circle | triangle);
+    PAD_CHECK(guest(0) == (a | y) && guest(1) == (b | x));
+    PAD_CHECK(dbg.live_pads[0].raw_buttons == (cross | square) && dbg.live_pads[0].nx_buttons == (a | y));
+
+    // A Quick Menu layout replaces it in the running session, in either direction.
+    ui::sol::Preferences prefs;
+    ipc->SetQuickPreferences(prefs, true);
+    hold(cross, circle);
+    PAD_CHECK(guest(0) == b && guest(1) == a);
+    prefs.map = ui::PadMap::Default(false);
+    ipc->SetQuickPreferences(prefs, true);
+    hold(cross, circle);
+    PAD_CHECK(guest(0) == a && guest(1) == b);
+
+    // Injected pads keep the buttons they name, alone and beside a physical press.
+    remote(0, a);
+    remote(1, b);
+    hold(0, 0);
+    PAD_CHECK(guest(0) == a && guest(1) == b);
+    hold(cross, circle);
+    PAD_CHECK(guest(0) == a && guest(1) == b);
+    hold(circle, cross);
+    PAD_CHECK(guest(0) == (a | b) && guest(1) == (a | b));
+    remote(0, 0);
+    remote(1, 0);
+    hold(0, 0);
+    PAD_CHECK(guest(0) == 0 && guest(1) == 0);
+
+    // The standard layout returns exactly.
+    prefs = {};
+    ipc->SetQuickPreferences(prefs, true);
+    hold(cross | square, circle | triangle);
+    PAD_CHECK(guest(0) == (b | y) && guest(1) == (a | x));
+
+    ipc->Shutdown();
+    mariachii_host_reset_mock_pads();
+    std::printf("PASS: TestButtonLayoutInputPaths\n");
+    return 0;
+#undef PAD_CHECK
+}
+
 } // namespace
 
 int RunMultiPadSelfTest() {
     if (TestMultiPadSetEightControllers() != 0) return 1;
     if (TestIpcHleEightPlayerHidAndControllerSupport() != 0) return 1;
+    if (TestButtonLayoutInputPaths() != 0) return 1;
     return 0;
 }
 
