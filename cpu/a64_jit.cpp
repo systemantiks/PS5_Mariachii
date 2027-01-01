@@ -122,8 +122,9 @@ bool A64Jit::Init(uint8_t* fastmem_base, size_t cache_bytes, uint64_t max_code_v
     quiet_sample_ns_ = init_ns_;
     quiet_sample_compiles_ = 0;
     std::memset(hot_pcs_, 0, sizeof(hot_pcs_));
-    tier1_branch_sites_.clear();
-    tier1_entry_sites_.clear();
+    pending_patches_.Init();
+    tier1_branch_sites_.Init();
+    tier1_entry_sites_.Init();
     tier2_regions_.clear();
     tier1_hits_ = std::make_unique<uint32_t[]>(8u * kTier1HitSlots);
     std::memset(tier1_hits_.get(), 0, 8u * kTier1HitSlots * sizeof(uint32_t));
@@ -141,9 +142,14 @@ void A64Jit::Shutdown() {
     StopWarmup();
     plan_.reset();
     plan_path_.clear();
-    pending_patches_.clear();
-    tier1_branch_sites_.clear();
-    tier1_entry_sites_.clear();
+    pending_patches_.Shutdown();
+    tier1_branch_sites_.Shutdown();
+    tier1_entry_sites_.Shutdown();
+#ifndef MARIACHII_PUBLIC_BUILD
+    ClearWarmChunks();
+    warmed_blocks_.store(0, std::memory_order_relaxed);
+    warmed_blocks_executed_.store(0, std::memory_order_relaxed);
+#endif
     tier2_regions_.clear();
     tier1_hits_.reset();
     tier2_code_bytes_.store(0u, std::memory_order_relaxed);
@@ -873,9 +879,12 @@ size_t A64Jit::ReclaimColdCacheNow(int restore_prio) {
                 }
                 flat_table_hi_ = 0u;
             }
-            pending_patches_.clear();
-            tier1_branch_sites_.clear();
-            tier1_entry_sites_.clear();
+            pending_patches_.Clear();
+            tier1_branch_sites_.Clear();
+            tier1_entry_sites_.Clear();
+#ifndef MARIACHII_PUBLIC_BUILD
+            ClearWarmChunks();
+#endif
             tier2_regions_.clear();
             if (tier1_hits_) std::memset(tier1_hits_.get(), 0, 8u * kTier1HitSlots * sizeof(uint32_t));
             tier2_code_bytes_.store(0u, std::memory_order_relaxed);
@@ -925,12 +934,11 @@ size_t A64Jit::InvalidateCache(uint32_t scope) {
             reverted_bytes += rec.code_bytes;
             if (rec.tier1_entry.rw_disp != nullptr) {
                 __atomic_store_n(rec.tier1_entry.rw_disp, 0, __ATOMIC_RELEASE);
+                tier1_entry_sites_.GetOrInsert(rec.flat_idx) = rec.tier1_entry;
             }
             const uint8_t* revert_rx = rec.tier1_rx;
             uint32_t revert_off = rec.tier1_off;
-            auto bit = rec.in_flat ? tier1_branch_sites_.find(rec.flat_idx) : tier1_branch_sites_.end();
-            const bool has_extra_sites = (bit != tier1_branch_sites_.end() && !bit->second.empty());
-            if (revert_rx == nullptr && has_extra_sites) {
+            if (revert_rx == nullptr && !rec.patched_sites.empty()) {
                 Tier2BuildMeta t1_meta;
                 if (void* t1 = CompileRegionImpl(rec.entry_pc, 256u, /*is_tier2=*/false, &t1_meta)) {
                     revert_rx = static_cast<const uint8_t*>(t1);
@@ -939,7 +947,7 @@ size_t A64Jit::InvalidateCache(uint32_t scope) {
                     if (rel_off > 0u && rel_off <= UINT32_MAX) {
                         revert_off = static_cast<uint32_t>(rel_off);
                         if (t1_meta.entry_site.rw_disp != nullptr) {
-                            tier1_entry_sites_[rec.flat_idx] = t1_meta.entry_site;
+                            tier1_entry_sites_.GetOrInsert(rec.flat_idx) = t1_meta.entry_site;
                         }
                     }
                 }
@@ -951,17 +959,6 @@ size_t A64Jit::InvalidateCache(uint32_t scope) {
                                             reinterpret_cast<intptr_t>(ps.rx_next_rip);
                         if (rel >= INT32_MIN && rel <= INT32_MAX) {
                             __atomic_store_n(ps.rw_disp, static_cast<int32_t>(rel), __ATOMIC_RELEASE);
-                        }
-                    }
-                }
-                if (has_extra_sites) {
-                    for (const auto& ps : bit->second) {
-                        if (ps.rw_disp != nullptr && ps.rx_next_rip != nullptr) {
-                            const int64_t rel = reinterpret_cast<intptr_t>(revert_rx) -
-                                                reinterpret_cast<intptr_t>(ps.rx_next_rip);
-                            if (rel >= INT32_MIN && rel <= INT32_MAX) {
-                                __atomic_store_n(ps.rw_disp, static_cast<int32_t>(rel), __ATOMIC_RELEASE);
-                            }
                         }
                     }
                 }
@@ -1598,9 +1595,13 @@ void* A64Jit::CompileRegionImpl(uint64_t entry_pc, size_t bytes_per_insn, bool i
         e.Lea(RDX, RAX, 1, false);
         e.Store32(R14, kOffPcIdx, RDX);
         e.AndImm32(RAX, CpuState::kMcrashPcRingEntries - 1u, false);
-        e.ShlImm(RAX, 3, true);
-        e.MovImm64(RCX, entry_pc);
-        e.StoreIndexed64(R14, RAX, kOffPcRing, RCX);
+        if (entry_pc <= INT32_MAX) {
+            e.StoreImm32Indexed64(R14, RAX, 3, kOffPcRing, static_cast<int32_t>(entry_pc));
+        } else {
+            e.ShlImm(RAX, 3, true);
+            e.MovImm64(RCX, entry_pc);
+            e.StoreIndexed64(R14, RAX, kOffPcRing, RCX);
+        }
     }
 #endif
     bool region_uses_fp_sysreg = false;
@@ -2275,24 +2276,20 @@ void* A64Jit::CompileRegionImpl(uint64_t entry_pc, size_t bytes_per_insn, bool i
     if (leaf_length != SIZE_MAX)
         leaves_[leaf_index(entry_pc)] = {entry_pc, slice.rw, static_cast<uint32_t>(leaf_length)};
     if (spliced) inlined_calls_.fetch_add(spliced, std::memory_order_relaxed);
-    if (pending_patches_.size() >= kMaxPendingPatchTargets) {
-        pending_patches_.clear();
-        pending_patches_.rehash(0);
-    }
     for (const auto& lp : local_patches) {
-        pending_patches_[lp.target_idx].Push({lp.rw_disp, lp.rx_next_rip});
+        pending_patches_.GetOrInsert(lp.target_idx).Push({lp.rw_disp, lp.rx_next_rip});
     }
-    if (!local_tier1_sites.empty()) {
-        if (tier1_branch_sites_.size() >= kMaxTier1PatchTargets) {
-            tier1_branch_sites_.clear();
-            tier1_branch_sites_.rehash(0);
-        }
-        for (const auto& ls : local_tier1_sites) {
-            auto& vec = tier1_branch_sites_[ls.target_idx];
-            if (vec.size() < 64u) {
-                vec.push_back({ls.rw_disp, ls.rx_next_rip});
+    for (const auto& ls : local_tier1_sites) {
+        // Direct callers compiled after promotion need a durable undo site.
+        if (!tier2_regions_.empty()) {
+            auto it = tier2_regions_.find(kFlatTableBase + 4ull * ls.target_idx);
+            if (it != tier2_regions_.end()) {
+                it->second.patched_sites.push_back({ls.rw_disp, ls.rx_next_rip});
+                continue;
             }
         }
+        auto& vec = tier1_branch_sites_.GetOrInsert(ls.target_idx);
+        if (vec.size() < 64u) vec.push_back({ls.rw_disp, ls.rx_next_rip});
     }
     return slice.rx;
 }

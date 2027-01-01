@@ -999,13 +999,28 @@ size_t Stage1FrontEnd::ParseWords(const uint32_t* words, size_t count, uint64_t 
                     const bool exec_now = (end < count || next_hdr != 0u) && (peek & 0xEFFFu) != method + 1u;
                     if (__builtin_expect(!entry_may_overlap_gw_ssbo, 1)) {
                         if (__builtin_expect(exec_now, 1)) {
-                            if (!TryExec3dMacroFast(method, words + i, consumed)) {
-                                const uint64_t pgva = base_gpu_va ? (base_gpu_va + i * 4ull) : 0ull;
-                                const uint64_t p1 = (consumed >= 2u && pgva != 0ull) ? (pgva + 4ull) : 0ull;
-                                ExecuteMacroCall(method, words + i, consumed, 0u, pgva, false, p1, false,
-                                                 0ull, false, 0ull, false);
+                            // Stay in the macro dispatcher for adjacent complete 3D calls.
+                            // Leave split packets, scheduling and progress to the outer loop.
+                            uint32_t m = method, n = consumed;
+                            for (;;) {
+                                if (!TryExec3dMacroFast(m, words + i, n)) {
+                                    const uint64_t pgva = base_gpu_va ? base_gpu_va + i * 4ull : 0ull;
+                                    const uint64_t p1 = (n >= 2u && pgva != 0ull) ? pgva + 4ull : 0ull;
+                                    ExecuteMacroCall(m, words + i, n, 0u, pgva, false, p1, false,
+                                                     0ull, false, 0ull, false);
+                                    i += n;
+                                    break;
+                                }
+                                i += n;
+                                if (i >= chunk_end || suspend_now_ || resume_pending_ || pending_macro_method_) break;
+                                const uint32_t next = words[i];
+                                constexpr uint32_t mask = (7u << 29) | (7u << 13) | kM3dMacroBase | 1u;
+                                if ((next & mask) != ((5u << 29) | kM3dMacroBase)) break;
+                                m = next & 0xFFFu;
+                                n = (next >> 16) & 0x1FFFu;
+                                if (!n || n >= count - i - 1u || (words[i + 1u + n] & 0xEFFFu) == m + 1u) break;
+                                ++i;
                             }
-                            i = end;
                         } else if (end == count && next_hdr == 0u && consumed <= 4096u) {
                             pending_macro_method_ = method;
                             pending_macro_subch_ = 0u;

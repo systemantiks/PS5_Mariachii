@@ -210,6 +210,7 @@ public:
     void Bswap(Reg dst, bool is64 = true);
     void Lzcnt(Reg dst, Reg src, bool is64 = true);
     void StoreIndexed64(Reg base, Reg idx, int32_t disp, Reg src);
+    void StoreImm32Indexed64(Reg base, Reg idx, uint8_t scale_pow2, int32_t disp, int32_t imm);
     void StoreIndexed32(Reg base, Reg idx, int32_t disp, Reg src);
     void StoreIndexed16(Reg base, Reg idx, int32_t disp, Reg src);
     void StoreIndexed8(Reg base, Reg idx, int32_t disp, Reg src);

@@ -176,12 +176,7 @@ void A64Jit::WarmStaticRegions() {
         bool ok = true;
         if (!__atomic_load_n(&flat_table_[idx], __ATOMIC_ACQUIRE)) {
             ok = CompileAndPublish(pc, /*record_in_plan=*/false) != nullptr;
-            if (ok) {
-                ++built;
-#ifndef MARIACHII_PUBLIC_BUILD
-                NoteWarmedBlockCompiled(pc);
-#endif
-            }
+            if (ok) ++built;
         }
         pthread_mutex_unlock(&compile_mutex_);
         if (!ok) break;
@@ -199,9 +194,7 @@ void* A64Jit::GetOrCompile(uint64_t guest_pc) {
     if (in_flat) {
         if (const uint32_t off = __atomic_load_n(&flat_table_[flat_idx], __ATOMIC_ACQUIRE); off != 0u) {
 #ifndef MARIACHII_PUBLIC_BUILD
-            if (__builtin_expect(has_warmed_unhit_.load(std::memory_order_relaxed), 0)) {
-                NoteWarmedBlockExecuted(guest_pc);
-            }
+            NoteWarmedBlockExecuted(guest_pc);
 #endif
             return reinterpret_cast<void*>(rx_base + off);
         }
@@ -275,10 +268,7 @@ void* A64Jit::PublishTier2Locked(uint64_t entry_pc, void* compiled, const Tier2B
         } else {
             rec.tier1_rx = static_cast<const uint8_t*>(jit_mem_.Lookup(entry_pc));
         }
-        if (in_flat) {
-            auto eit = tier1_entry_sites_.find(static_cast<uint32_t>(flat_idx));
-            if (eit != tier1_entry_sites_.end()) rec.tier1_entry = eit->second;
-        }
+        if (in_flat) rec.tier1_entry = tier1_entry_sites_.Take(static_cast<uint32_t>(flat_idx));
     }
 
     auto apply_atomic_patch = [&](const PendingBranchPatch& ps, const void* target) {
@@ -306,25 +296,13 @@ void* A64Jit::PublishTier2Locked(uint64_t entry_pc, void* compiled, const Tier2B
             jit_mem_.NotePublishedBlock();
             published_flat = true;
 
-            auto pit = pending_patches_.find(static_cast<uint32_t>(flat_idx));
-            if (pit != pending_patches_.end()) {
-                for (uint8_t i = 0; i < pit->second.inline_cnt; ++i) {
-                    apply_atomic_patch(pit->second.inline_p[i], compiled);
-                }
-                if (pit->second.extra) {
-                    for (const auto& ps : *pit->second.extra) apply_atomic_patch(ps, compiled);
-                }
-                pending_patches_.erase(pit);
-            }
-            auto bit = tier1_branch_sites_.find(static_cast<uint32_t>(flat_idx));
-            if (bit != tier1_branch_sites_.end()) {
-                for (const auto& ps : bit->second) {
-                    if (apply_atomic_patch(ps, compiled) && rec.patched_sites.size() < 256u) {
-                        rec.patched_sites.push_back(ps);
-                    }
-                }
-                tier1_branch_sites_.erase(bit);
-            }
+            auto redirect = [&](const PendingBranchPatch& ps) {
+                if (apply_atomic_patch(ps, compiled)) rec.patched_sites.push_back(ps);
+            };
+            const auto pending = pending_patches_.Take(rec.flat_idx);
+            for (uint8_t i = 0; i < pending.inline_cnt; ++i) redirect(pending.inline_p[i]);
+            if (pending.extra) for (const auto& ps : *pending.extra) redirect(ps);
+            for (const auto& ps : tier1_branch_sites_.Take(rec.flat_idx)) redirect(ps);
             if (rec.tier1_entry.rw_disp != nullptr) {
                 PendingBranchPatch ep{rec.tier1_entry.rw_disp, rec.tier1_entry.rx_next_rip};
                 apply_atomic_patch(ep, compiled);
@@ -460,24 +438,37 @@ void* A64Jit::PromoteFromLoop(uint32_t core_id, uint64_t entry_pc, uint64_t loop
 }
 
 #ifndef MARIACHII_PUBLIC_BUILD
+void A64Jit::ClearWarmChunks() {
+    // Reclaim runs with all JIT cores quiescent and the compiler locked.
+    for (auto& chunk : warmed_chunks_) delete chunk.exchange(nullptr, std::memory_order_relaxed);
+}
+
 void A64Jit::NoteWarmedBlockCompiled(uint64_t guest_pc) {
+    const uint64_t idx = (guest_pc - kFlatTableBase) >> 2;
+    if (idx >= flat_table_entries_ || (guest_pc & 3u)) return;
+    auto& slot = warmed_chunks_[idx >> kFlatChunkShift];
+    WarmChunk* chunk = slot.load(std::memory_order_acquire);
+    if (!chunk) {
+        auto* fresh = new (std::nothrow) WarmChunk{};
+        if (!fresh) return;
+        if (slot.compare_exchange_strong(chunk, fresh, std::memory_order_acq_rel)) chunk = fresh;
+        else delete fresh;
+    }
+    chunk->Word(idx).fetch_or(1ull << (idx & 63u), std::memory_order_relaxed);
     warmed_blocks_.fetch_add(1u, std::memory_order_relaxed);
-    pthread_mutex_lock(&warmed_pcs_mtx_);
-    warmed_pcs_.insert(guest_pc);
-    has_warmed_unhit_.store(true, std::memory_order_release);
-    pthread_mutex_unlock(&warmed_pcs_mtx_);
 }
 
 void A64Jit::NoteWarmedBlockExecuted(uint64_t guest_pc) {
-    if (!has_warmed_unhit_.load(std::memory_order_acquire)) return;
-    pthread_mutex_lock(&warmed_pcs_mtx_);
-    if (warmed_pcs_.erase(guest_pc) > 0u) {
+    const uint64_t idx = (guest_pc - kFlatTableBase) >> 2;
+    if (idx >= flat_table_entries_ || (guest_pc & 3u)) return;
+    auto* chunk = warmed_chunks_[idx >> kFlatChunkShift].load(std::memory_order_acquire);
+    if (!chunk) return;
+    auto& word = chunk->Word(idx);
+    const uint64_t bit = 1ull << (idx & 63u);
+    if ((word.load(std::memory_order_relaxed) & bit) &&
+        (word.fetch_and(~bit, std::memory_order_relaxed) & bit)) {
         warmed_blocks_executed_.fetch_add(1u, std::memory_order_relaxed);
-        if (warmed_pcs_.empty()) {
-            has_warmed_unhit_.store(false, std::memory_order_release);
-        }
     }
-    pthread_mutex_unlock(&warmed_pcs_mtx_);
 }
 #endif
 
@@ -495,11 +486,12 @@ void* A64Jit::CompileAndPublish(uint64_t guest_pc, bool record_in_plan) {
             const uintptr_t rel_off = (comp_addr > rx_base) ? (comp_addr - rx_base) : 0u;
             if (rel_off > 0u && rel_off <= UINT32_MAX) {
                 if (meta.entry_site.rw_disp != nullptr) {
-                    if (tier1_entry_sites_.size() >= kMaxTier1PatchTargets) {
-                        tier1_entry_sites_.clear();
-                    }
-                    tier1_entry_sites_[static_cast<uint32_t>(flat_idx)] = meta.entry_site;
+                    tier1_entry_sites_.GetOrInsert(static_cast<uint32_t>(flat_idx)) = meta.entry_site;
                 }
+#ifndef MARIACHII_PUBLIC_BUILD
+                // Publish the counter bit before another core can enter through the flat table.
+                if (!record_in_plan) NoteWarmedBlockCompiled(guest_pc);
+#endif
                 std::atomic_thread_fence(std::memory_order_release);
                 __atomic_store_n(&flat_table_[flat_idx], static_cast<uint32_t>(rel_off), __ATOMIC_RELEASE);
                 if (flat_idx + 1u > flat_table_hi_) flat_table_hi_ = static_cast<size_t>(flat_idx + 1u);
@@ -507,8 +499,8 @@ void* A64Jit::CompileAndPublish(uint64_t guest_pc, bool record_in_plan) {
                 if (cidx < kFlatChunkCount) flat_table_chunk_dirty_[cidx] = 1u;
                 jit_mem_.NotePublishedBlock();
                 published_flat = true;
-                auto pit = pending_patches_.find(static_cast<uint32_t>(flat_idx));
-                if (pit != pending_patches_.end()) {
+                auto pending = pending_patches_.Take(static_cast<uint32_t>(flat_idx));
+                if (pending.inline_cnt) {
                     auto apply_patch = [&](const PendingBranchPatch& ps) {
                         const int64_t rel = reinterpret_cast<intptr_t>(compiled) -
                                             (reinterpret_cast<intptr_t>(ps.rx_next_rip));
@@ -517,13 +509,8 @@ void* A64Jit::CompileAndPublish(uint64_t guest_pc, bool record_in_plan) {
                             ++patches_applied_;
                         }
                     };
-                    for (uint8_t i = 0; i < pit->second.inline_cnt; ++i) {
-                        apply_patch(pit->second.inline_p[i]);
-                    }
-                    if (pit->second.extra) {
-                        for (const auto& ps : *pit->second.extra) apply_patch(ps);
-                    }
-                    pending_patches_.erase(pit);
+                    for (uint8_t i = 0; i < pending.inline_cnt; ++i) apply_patch(pending.inline_p[i]);
+                    if (pending.extra) for (const auto& ps : *pending.extra) apply_patch(ps);
                 }
             }
         }

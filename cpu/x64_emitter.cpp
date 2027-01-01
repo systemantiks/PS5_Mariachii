@@ -659,6 +659,14 @@ void X64Emitter::StoreIndexed64(Reg base, Reg idx, int32_t disp, Reg src) {
     EmitMemIndexed(src, base, idx, disp);
 }
 
+void X64Emitter::StoreImm32Indexed64(Reg base, Reg idx, uint8_t scale_pow2, int32_t disp, int32_t imm) {
+    GuestStore store{*this, base};
+    EmitRex(true, 0, idx, base);
+    Emit8(0xC7); // MOV r/m64, sign-extended imm32
+    EmitMemIndexedScale(0, base, idx, scale_pow2, disp);
+    Emit32(static_cast<uint32_t>(imm));
+}
+
 void X64Emitter::StoreIndexed32(Reg base, Reg idx, int32_t disp, Reg src) {
     GuestStore store{*this, base};
     EmitRex(false, src, idx, base);

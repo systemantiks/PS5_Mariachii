@@ -10,9 +10,10 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <pthread.h>
 #include <unordered_map>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace mariachii::cpu {
@@ -20,6 +21,66 @@ namespace mariachii::cpu {
 namespace a64_jit_internal {
 enum class InsnEmitStatus : uint8_t;
 struct InsnEmitCtx;
+
+// Optional links only. Evicting one leaves dispatch through the flat table
+// or the original Tier-1 code intact. Never discard live Tier-2 undo records.
+// The compiler owns this cache under compile_mutex_.
+template<class T, size_t Capacity>
+class PatchCache {
+    static constexpr unsigned kWays = 8;
+    static constexpr size_t kSets = Capacity / kWays;
+    static_assert(Capacity % kWays == 0 && kSets && !(kSets & (kSets - 1)));
+    struct Set {
+        uint32_t tags[kWays]{};
+        unsigned next = 0;
+        T values[kWays]{};
+    };
+    std::unique_ptr<Set[]> sets_;
+    T uncached_{};
+
+    Set& Bucket(uint32_t idx) {
+        // Flat indices are at most 26 bits. Mix aligned branch targets and
+        // reserve tag zero for an empty way, including when idx itself is 0.
+        return sets_[(static_cast<uint64_t>(idx * 2654435761u) * kSets) >> 32];
+    }
+
+public:
+    void Init() { sets_.reset(new (std::nothrow) Set[kSets]); }
+    void Shutdown() {
+        sets_.reset();
+        uncached_ = {};
+    }
+    void Clear() {
+        if (!sets_) return;
+        for (size_t i = 0; i < kSets; ++i) sets_[i] = {};
+    }
+    T& GetOrInsert(uint32_t idx) {
+        if (!sets_) {
+            uncached_ = {};
+            return uncached_;
+        }
+        auto& set = Bucket(idx);
+        unsigned slot = kWays;
+        for (unsigned i = 0; i < kWays; ++i) {
+            if (set.tags[i] == idx + 1u) return set.values[i];
+            if (!set.tags[i] && slot == kWays) slot = i;
+        }
+        if (slot == kWays) slot = set.next++ % kWays;
+        set.tags[slot] = idx + 1u;
+        set.values[slot] = {};
+        return set.values[slot];
+    }
+    T Take(uint32_t idx) {
+        if (!sets_) return {};
+        auto& set = Bucket(idx);
+        for (unsigned i = 0; i < kWays; ++i) {
+            if (set.tags[i] != idx + 1u) continue;
+            set.tags[i] = 0;
+            return std::move(set.values[i]);
+        }
+        return {};
+    }
+};
 } // namespace a64_jit_internal
 
 struct JitStats {
@@ -222,9 +283,16 @@ private:
 #ifndef MARIACHII_PUBLIC_BUILD
     std::atomic<uint64_t> warmed_blocks_{0};
     std::atomic<uint64_t> warmed_blocks_executed_{0};
-    std::atomic<bool> has_warmed_unhit_{false};
-    pthread_mutex_t warmed_pcs_mtx_ = PTHREAD_MUTEX_INITIALIZER;
-    std::unordered_set<uint64_t> warmed_pcs_;
+    // Allocate 32 KiB only for chunks visited by the background compiler.
+    // Each first execution claims one bit, even when multiple cores enter.
+    struct WarmChunk {
+        std::atomic<uint64_t> bits[(1u << kFlatChunkShift) / 64u]{};
+        std::atomic<uint64_t>& Word(uint64_t idx) {
+            return bits[(idx & ((1u << kFlatChunkShift) - 1u)) >> 6];
+        }
+    };
+    std::atomic<WarmChunk*> warmed_chunks_[kFlatChunkCount]{};
+    void ClearWarmChunks();
 #endif
     static constexpr size_t kTier2QueueSize = 256u;
     struct Tier2Job {
@@ -352,9 +420,9 @@ private:
     static constexpr size_t kHotPcTableSize = 2048u;
     static constexpr uint32_t kTier1HitShift = 12u;
     static constexpr size_t kTier1HitSlots = 1u << kTier1HitShift; // 4096 per core -> 128 KiB total
-    std::unordered_map<uint32_t, PendingPatchList> pending_patches_;
-    std::unordered_map<uint32_t, std::vector<PendingBranchPatch>> tier1_branch_sites_;
-    std::unordered_map<uint32_t, Tier1EntrySite> tier1_entry_sites_;
+    a64_jit_internal::PatchCache<PendingPatchList, kMaxPendingPatchTargets> pending_patches_;
+    a64_jit_internal::PatchCache<std::vector<PendingBranchPatch>, kMaxTier1PatchTargets> tier1_branch_sites_;
+    a64_jit_internal::PatchCache<Tier1EntrySite, kMaxTier1PatchTargets> tier1_entry_sites_;
     std::unordered_map<uint64_t, Tier2Record> tier2_regions_;
     std::unique_ptr<uint32_t[]> tier1_hits_;
     struct HotPcEntry {

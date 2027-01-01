@@ -360,6 +360,31 @@ void RunStage1InlineMacroTests(DeviceBumpBuffer& ubo, Stage1FrontEnd* fe) {
         }
         bfe->EndFrame();
 
+        // A run of complete macros must yield at the progress boundary, then
+        // leave the split draw for its continuation, even across entries.
+        for (bool split : {false, true}) {
+            bfe->BeginFrame();
+            std::vector<uint32_t> run;
+            for (unsigned i = 0; i < 700; ++i) {
+                run.insert(run.end(), {packet(0xE00u, 2u, 5u), i & 15u, 0x01000000u});
+            }
+            run.insert(run.end(), {packet(0xE04u, 1u, 5u), 0u,
+                                   packet(0xE05u, 1u, 3u), 9u, packet(0x487u, 1u), 1u});
+            const uint32_t lengths[] = {static_cast<uint32_t>(run.size()) - (split ? 4u : 0u), 4u};
+            const uint64_t gvas[] = {0x410000ull, 0x420000ull};
+            std::atomic<bool> pending{true};
+            struct Probe { Stage1FrontEnd* fe; uint32_t at; } probe{bfe.get(), 0u};
+            Stage1FrontEnd::Progress progress{pending, [](void* p) {
+                auto& probe = *static_cast<Probe*>(p);
+                probe.at = probe.fe->Stats().macro_calls;
+            }, &probe};
+            bfe->ProcessSubmissionEntries(run.data(), run.size(), lengths, gvas, 2u, split ? 2u : 1u, &progress);
+            CHECK(probe.at == 683u);
+            CHECK(bfe->Stats().macro_calls == 701u);
+            CHECK(bfe->Draws().size() == 1u && bfe->Draws()[0].vertex_count == 9u);
+            bfe->EndFrame();
+        }
+
         // 30,000-macro Stage-1 parse microbenchmark (3,000 draws across 30 passes, 10 macros/draw)
         std::vector<uint32_t> pb30k;
         std::vector<uint32_t> len30k;
