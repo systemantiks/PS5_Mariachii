@@ -133,7 +133,7 @@ void IpcHle::SetQuickCaptureLocked(bool pause) {
 }
 
 #ifndef MARIACHII_PUBLIC_BUILD
-bool IpcHle::PollLaunchCancel(bool& armed) {
+bool IpcHle::PollLaunchButton(bool& armed, uint32_t mask) {
     InputLock lock(hid_mtx_);
     platform::PadSample samples[platform::kMaxControllers]{};
     bool connected[platform::kMaxControllers]{};
@@ -141,9 +141,9 @@ bool IpcHle::PollLaunchCancel(bool& armed) {
     pads_.ReadAll(samples, connected);
     for (unsigned i = 0; i < platform::kMaxControllers; ++i) {
         if (!connected[i]) continue;
-        const bool down = (samples[i].buttons & ui::PadMap::masks[1]) != 0;
+        const bool down = (samples[i].buttons & mask) != 0;
         if (armed && down) {
-            // Consume the cancel press until release, just like closing the quick menu.
+            // Consume the launch button until release, just like closing the quick menu.
             pad_features_.MenuController(pads_);
             pad_features_.EndMenu();
             return true;

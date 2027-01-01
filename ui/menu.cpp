@@ -257,7 +257,13 @@ void Menu::Back() {
 
 int Menu::RowCount() const {
     switch (page_) {
-        case Page::Options: return Selected() && Selected()->ready_to_launch ? 7 : 6;
+        case Page::Options:
+            if (!Selected() || !Selected()->ready_to_launch) return 6;
+#ifndef MARIACHII_PUBLIC_BUILD
+            return kCompileRow + 1;
+#else
+            return 7;
+#endif
         case Page::Settings: return 12;
         case Page::Access: return 3;
         case Page::Themes: return MariachiiConfig::kThemes;
@@ -973,11 +979,12 @@ void Menu::ResolveDiaryPage() {
     }
 }
 
-bool Menu::StartLaunch(float now) {
+bool Menu::StartLaunch(float now, MenuAction action) {
     if (cfg_.NeedsDownloadNotice() || Busy() || !Selected() || !Selected()->ready_to_launch ||
         page_ != Page::Browse) return false;
     events_.Stop();
     launching_ = true;
+    compile_shaders_once_ = action == MenuAction::CompileAndPlay;
     motion_.launch = now;
     motion_.intro = -100;
     toast_until_ = 0;

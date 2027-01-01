@@ -36,9 +36,13 @@ Press **L3 + R3** during play to cycle through Off, FPS, Compact and Full. You c
 
 The shader row turns amber while compiling and shows queued work, accumulated compile time and the cache count. It holds the result for 750 ms, then turns green and keeps the last batch time visible.
 
-In development builds, **Settings → Display → Debug · Prepare shaders on launch** is off by default. Turn it on to scan for embedded vertex and fragment programs on a normal launch, including a first launch with an empty cache. Press **Circle** to cancel preparation and continue into the game. Restoring a state skips this step.
+In development builds, highlight a game and press **Square → Compile shaders & play** to test shader preparation once. This works for previously played games with the automatic option off. It recompiles discoverable vertex and fragment pairs even on a cache hit, preserving the existing entries. Press **Circle** during preparation to skip ahead to the game.
 
-The loading screen shows the elapsed time and shader pair counts. The scan covers up to 128 MiB and checks a 10-second budget between reads and compilations. A prepared pair is saved to disk only after an actual draw matches its code and graphics state. Programs requiring runtime resources and driver pipeline creation still run on demand. Check the `launch_shaders` log for counts, skips and elapsed time.
+The manual test shows the results for ten seconds. Press **Cross** to play immediately. **Shader prep** measures the whole preparation step, including scanning, cache lookups and the time shown under **Compiler**. The results screen adds no time to that measurement. Return to **Details** to see the most recent result for each of up to eight games during this session.
+
+**Settings → Graphics & Display → Debug · Prepare shaders on launch** is off by default. Turn it on to run preparation automatically on each normal launch, reusing cached matches and going straight into the game. State restarts skip this step. Use a normal launch to measure the cost of the automatic option, since the manual test repeats work it can skip.
+
+The scan covers up to 128 MiB and checks a ten-second budget between reads and compilations. Some games expose no eligible pairs before play. A newly prepared pair goes to disk only after a draw matches its code and graphics state. Programs requiring runtime resources and driver pipeline creation still run on demand. The `launch_shaders` log records the mode, counts, timing and any reason for skipping the step.
 
 ## Home and the play diary
 

@@ -235,6 +235,13 @@ MenuAction Menu::DetailsInput(const MenuInput& in) {
         case 4: controls_from_game_ = true; GoTo(Page::Controls); break;
         case 5: GoTo(Page::Sort, int(cfg_.sort_mode)); break;
         case 6: return MenuAction::Refresh;
+#ifndef MARIACHII_PUBLIC_BUILD
+        case kCompileRow:
+            if (!Selected()->ready_to_launch) return none;
+            GoTo(Page::Browse);
+            focus_ = 0;
+            return MenuAction::CompileAndPlay;
+#endif
     }
     return none;
 }

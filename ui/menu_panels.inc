@@ -136,13 +136,31 @@ void MenuPainter::Details() {
                  std::to_string(m.description_pages_), 20, accent, true, Right);
         }
     }
-    constexpr float bx = 1227, by = 317, panel = 589;
+    constexpr float bx = 1227, panel = 589;
     const float height = 58 + 82 * m.RowCount();
+    const float by = std::min(317.f, 949.f - height);
+#ifndef MARIACHII_PUBLIC_BUILD
+    if (t->ready_to_launch) {
+        const auto* last = LastShaderLaunch(t->exefs_dir);
+        if (last || m.row_ == Menu::kCompileRow) {
+            r.DrawRect(bx, 68, panel, 146, 30, paper, stroke, 1);
+            Text(bx + 36, 104, last ? last->heading : "One-time shader test", 23, ink, true, Left, panel - 72);
+            Text(bx + 36, 144, last ? last->timing : "Recompile available pairs before play.",
+                 20, ink, false, Left, panel - 72);
+            Text(bx + 36, 181, last ? last->counts : "Your existing cache is kept.",
+                 20, muted, false, Left, panel - 72);
+        }
+    }
+#endif
     r.DrawShadow(bx, by + 17, panel, height, 34, H(0x061834, .17f), 32);
     r.DrawRect(bx, by, panel, height, 34, paper, stroke, 1);
     const char* names[]{t->ready_to_launch ? words.play : words.refresh, words.saves, words.collections,
-                        words.art_gallery, words.controls, words.sort_library, words.refresh_library};
-    const Glyph icons[]{Pad, Clock, List, Display, Sliders, Sort, Grid};
+                        words.art_gallery, words.controls, words.sort_library, words.refresh_library,
+#ifndef MARIACHII_PUBLIC_BUILD
+                        "Compile shaders & play",
+#endif
+    };
+    const Glyph icons[]{Pad, Clock, List, Display, Sliders, Sort, Grid, Sparkle};
     for (int i = 0; i < m.RowCount(); ++i) {
         const float y = by + 71 + i * 82;
         const bool focus = m.row_ == i;

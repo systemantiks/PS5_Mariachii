@@ -225,7 +225,7 @@ public:
     void PollPausedExit();
     ui::sol::Input ReadMenuController(ui::sol::Menu& menu, uint64_t now);
 #ifndef MARIACHII_PUBLIC_BUILD
-    bool PollLaunchCancel(bool& armed);
+    bool PollLaunchButton(bool& armed, uint32_t mask);
 #endif
     bool MenuMotion(ui::sol::Menu& menu, bool test);
     void RequestLauncher();

@@ -32,6 +32,7 @@
 #include "platform/ps5/log.h"
 #include "shader/launch_shader_prep.h"
 #include "ui/perf_overlay.h"
+#include "ui/menu_motion.h"
 
 #include <ps5platform/kernel.h>
 #include <ps5platform/memory.h>
@@ -66,23 +67,51 @@ std::string PrepareShaders(memory::GuestMemory& mem, const loader::LoadedMultiNs
                            ui::UiRenderer* renderer, const ui::LaunchSelection& selection) {
     constexpr uint64_t budget = 10'000'000'000ull;
     const auto start = platform::NowNs();
+    const bool manual = selection.compile_shaders_once;
+    auto finish = [&](const shader::LaunchShaderProgress& p) {
+        const auto elapsed = platform::NowNs() - start;
+        const auto& report = ui::RecordShaderLaunch(selection.exefs_dir, p, elapsed, manual);
+        platform::Log("launch_shaders: mode=%s %s elapsed_ms=%.1f compiler_ms=%.1f scanned=%.1f MiB "
+                      "compiled_pairs=%zu recompiled=%zu cached=%zu skipped=%zu read_errors=%zu",
+                      manual ? "manual" : "auto", p.cancelled ? "cancelled" : p.limited ? "limit" : "done",
+                      elapsed / 1e6, p.compile_ns / 1e6, (p.bytes - p.unread_bytes) / 1048576.,
+                      p.compiled, p.recompiled, p.cached, p.skipped, p.read_errors);
+        // Only a manually selected test pauses here. Reading the result is
+        // excluded from preparation time, and a disconnected pad cannot stall boot.
+        if (manual && !p.cancelled) {
+            const auto shown = platform::NowNs();
+            unsigned previous = 0;
+            bool ready = false;
+            for (;;) {
+                const auto seconds = unsigned((platform::NowNs() - shown) / 1'000'000'000ull);
+                if (seconds >= 10) break;
+                const unsigned remaining = 10 - seconds;
+                if (remaining != previous &&
+                    !ui::MariachiiFrontend::PresentShaderReport(renderer, selection, report, remaining)) break;
+                previous = remaining;
+                if (ipc.PollLaunchButton(ready, ui::PadMap::masks[0] | ui::PadMap::masks[1])) break;
+                sceKernelUsleep(12'000);
+            }
+        }
+        return report.heading + "  ·  " + report.timing;
+    };
     bool armed = false;
     uint64_t last_draw = 0, last_poll = 0;
     auto cancel = [&](const shader::LaunchShaderProgress& p) {
         const auto now = platform::NowNs();
         if (!last_poll || now - last_poll >= 4'000'000ull) {
             last_poll = now;
-            if (ipc.PollLaunchCancel(armed)) return true;
+            if (ipc.PollLaunchButton(armed, ui::PadMap::masks[1])) return true;
         }
         if (!last_draw || now - last_draw >= 33'333'333ull) {
             last_draw = now;
             const float seconds = static_cast<float>(now - start) / 1e9f;
             char detail[128]{};
-            std::snprintf(detail, sizeof(detail), "%zu pairs compiled  ·  %zu cached  ·  %.1f s",
-                          p.compiled, p.cached, seconds);
+            std::snprintf(detail, sizeof(detail), "%zu pairs compiled  ·  %zu %s  ·  %.1f s",
+                          p.compiled, manual ? p.recompiled : p.cached, manual ? "recompiled" : "cached", seconds);
             const float fraction = p.total ? static_cast<float>(p.bytes) / p.total : 0.f;
-            ui::MariachiiFrontend::PresentLoadingFrame(renderer, selection, "Preparing shaders",
-                                                        fraction, seconds, nullptr, detail, true);
+            ui::MariachiiFrontend::PresentLoadingFrame(renderer, selection,
+                manual ? "Testing shader compilation" : "Preparing shaders", fraction, seconds, nullptr, detail, true);
         }
         return false;
     };
@@ -94,8 +123,9 @@ std::string PrepareShaders(memory::GuestMemory& mem, const loader::LoadedMultiNs
     for (size_t i = 0; i < romfs.FileCount() && sources.size() < 512; ++i) {
         if (!(i % 1024)) {
             if (cancel({})) {
-                platform::Log("launch_shaders: cancelled during discovery");
-                return "Shader preparation cancelled";
+                shader::LaunchShaderProgress stopped{};
+                stopped.cancelled = true;
+                return finish(stopped);
             }
             if (platform::NowNs() - start >= budget) break;
         }
@@ -140,18 +170,9 @@ std::string PrepareShaders(memory::GuestMemory& mem, const loader::LoadedMultiNs
     env.split_descriptor_sets = !maxwell && vk.has_gpl_fast_link && vk.has_vk13_dyn_state &&
         vk.has_vertex_input_dynamic_state && vk.has_eds3_blend && vk.has_eds3_color_write_mask &&
         vk.has_eds3_depth_clamp_enable && vk.has_eds3_alpha_to_coverage;
-    const auto p = shader::PrepareLaunchShaders(sources, env, cancel,
-                                                budget - std::min<uint64_t>(budget, platform::NowNs() - start));
-    const auto elapsed = platform::NowNs() - start;
-    platform::Log("launch_shaders: %s in %.1f ms | scanned=%.1f MiB compiled_pairs=%zu cached=%zu "
-                  "skipped=%zu read_errors=%zu",
-                  p.cancelled ? "cancelled" : p.limited ? "limit" : "done", elapsed / 1e6,
-                  p.bytes / 1048576., p.compiled, p.cached, p.skipped, p.read_errors);
-    char result[160]{};
-    std::snprintf(result, sizeof(result), "%s · %zu pairs compiled · %zu cached · %.2f s",
-                  p.cancelled ? "Cancelled" : p.limited ? "Scan limit reached" : "Shader preparation",
-                  p.compiled, p.cached, elapsed / 1e9);
-    return result;
+    const auto remaining = budget - std::min<uint64_t>(budget, platform::NowNs() - start);
+    return finish(shader::PrepareLaunchShaders(sources, env, cancel, remaining,
+                  manual ? shader::LaunchShaderMode::Recompile : shader::LaunchShaderMode::UseCache));
 }
 } // namespace
 #endif
@@ -739,15 +760,19 @@ bool RunLiveTitleBringUp(memory::GuestMemory& mem, const char* title_name, const
     }
 
 #ifndef MARIACHII_PUBLIC_BUILD
-    if (!expect_restore && gpu_ready && ui_cfg && ui_cfg->prepare_launch_shaders && ui_ren && ui_ren->IsReady()) {
+    const bool requested = active_sel->compile_shaders_once || (ui_cfg && ui_cfg->prepare_launch_shaders);
+    if (!expect_restore && gpu_ready && requested && ui_ren && ui_ren->IsReady()) {
         const auto result = PrepareShaders(mem, loaded, loaded_nro, *vromfs, !is_switch2,
                                            *vk_ctx, kernel->Ipc(), ui_ren, *active_sel);
         show_stage("Starting game", 1.f, result.c_str());
-    } else
-#endif
-    {
-        show_load("Starting game", 1.0f);
+    } else {
+        platform::Log("launch_shaders: skipped (%s)", expect_restore ? "state restore" :
+                      !requested ? "disabled" : !gpu_ready ? "GPU unavailable" : "no loading screen");
+        show_load("Starting game", 1.f);
     }
+#else
+    show_load("Starting game", 1.f);
+#endif
     if (ui_ren) {
         ui_ren->ClearDynamicTextures();
     }

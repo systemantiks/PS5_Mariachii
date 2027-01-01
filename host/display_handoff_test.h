@@ -474,16 +474,24 @@ class DisplayHandoffTest {
 #ifndef MARIACHII_PUBLIC_BUILD
         bool armed = false;
         set(0, true, circle);
-        Require(!ipc.PollLaunchCancel(armed) && !armed, __LINE__);
+        Require(!ipc.PollLaunchButton(armed, circle) && !armed, __LINE__);
         set(0, true, 0);
-        Require(!ipc.PollLaunchCancel(armed) && armed, __LINE__);
+        Require(!ipc.PollLaunchButton(armed, circle) && armed, __LINE__);
         set(0, true, circle);
-        Require(ipc.PollLaunchCancel(armed) && !(ipc.PollDualSenseButtons() & circle), __LINE__);
+        Require(ipc.PollLaunchButton(armed, circle) && !(ipc.PollDualSenseButtons() & circle), __LINE__);
         set(0, true, 0);
         ipc.PollDualSenseButtons();
         set(0, true, circle);
         Require((ipc.PollDualSenseButtons() & circle) != 0, __LINE__);
+        armed = false;
+        set(0, true, cross);
+        Require(!ipc.PollLaunchButton(armed, cross | circle) && !armed, __LINE__);
         set(0, true, 0);
+        Require(!ipc.PollLaunchButton(armed, cross | circle) && armed, __LINE__);
+        set(0, true, cross);
+        Require(ipc.PollLaunchButton(armed, cross | circle) && !(ipc.PollDualSenseButtons() & cross), __LINE__);
+        set(0, true, 0);
+        ipc.PollDualSenseButtons();
 #endif
         auto sample = [&](uint64_t ms) {
             platform::PadSample raw[platform::kMaxControllers]{};

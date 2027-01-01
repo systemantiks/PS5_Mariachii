@@ -46,6 +46,7 @@ ProgramView Measure(std::span<const uint8_t> data, ProgramStage stage, ProgramIs
 
 struct Preparation {
     const ShaderEnvContext& env;
+    LaunchShaderMode mode;
     LaunchShaderProgress progress{};
     std::unordered_set<SpirvKey128, SpirvKey128Hash> seen;
     size_t output_bytes = 0;
@@ -58,12 +59,15 @@ struct Preparation {
         if (!seen.insert(key).second) return;
         Switch2GraphicsSpirvPair pair;
         auto& ram = StageRamCache::Instance();
-        if (ram.LookupGfxPair(key, &env, &pair) ||
-            SpirvDiskCache::Instance().LookupGfx(key, &env, &pair, false)) {
+        const bool hit = ram.LookupGfxPair(key, &env, &pair) ||
+                         SpirvDiskCache::Instance().LookupGfx(key, &env, &pair, false);
+        if (hit && mode == LaunchShaderMode::UseCache) {
             ++progress.cached;
             return;
         }
+        const auto start = platform::NowNs();
         pair = native::LinkGraphics({vs, {}, {}, {}, fs}, env);
+        progress.compile_ns += platform::NowNs() - start;
         const size_t bytes = (pair.vs_spirv.size() + pair.fs_spirv.size()) * sizeof(uint32_t);
         // Direct uniforms are bound at draw time. Images, pointers and indexed
         // handles may specialize the shader from guest data unavailable here.
@@ -72,10 +76,13 @@ struct Preparation {
         if (!pair.ok || pair.vs_spirv.empty() || pair.fs_spirv.empty() ||
             !uniforms_only || !pair.handle_programs.empty() || pair.uses_bindless_tic_heap ||
             pair.ptr_list_fill.valid || bytes > kMaxOutput - output_bytes ||
-            !ram.StoreGfxPair(key, {}, pair, true)) {
+            (!hit && !ram.StoreGfxPair(key, {}, pair, true))) {
             ++progress.skipped;
             return;
         }
+        // The one-off test times the compiler even for hits. Never evict,
+        // overwrite or duplicate the known-good pair in either cache.
+        if (hit) ++progress.recompiled;
         output_bytes += bytes;
         ++progress.compiled;
     }
@@ -84,8 +91,8 @@ struct Preparation {
 
 LaunchShaderProgress PrepareLaunchShaders(std::span<const LaunchShaderSource> sources,
     const ShaderEnvContext& env, const std::function<bool(const LaunchShaderProgress&)>& cancel,
-    uint64_t budget_ns) {
-    Preparation prep{env, {}, {}, 0};
+    uint64_t budget_ns, LaunchShaderMode mode) {
+    Preparation prep{env, mode, {}, {}, 0};
     auto& p = prep.progress;
     const uint64_t start = platform::NowNs();
     const auto stop = [&] {
@@ -108,6 +115,7 @@ LaunchShaderProgress PrepareLaunchShaders(std::span<const LaunchShaderSource> so
             const auto view = src.read(off, wanted);
             if (view.size() != wanted) {
                 ++p.read_errors;
+                p.unread_bytes += size - off;
                 p.bytes += size - off;
                 break;
             }

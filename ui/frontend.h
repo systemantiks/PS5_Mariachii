@@ -22,6 +22,9 @@ namespace mariachii::ui {
 struct LaunchSelection {
     bool launch = false;
     bool record_session = false;
+#ifndef MARIACHII_PUBLIC_BUILD
+    bool compile_shaders_once = false;
+#endif
     int32_t fanart = -1, wheel = -1;
     bool dark = false;
     std::string id_key;
@@ -295,6 +298,10 @@ public:
 #endif
 
     static bool BackUpAfterPlay(UiRenderer* renderer, const MariachiiConfig& cfg, uint64_t program);
+#ifndef MARIACHII_PUBLIC_BUILD
+    static bool PresentShaderReport(UiRenderer* ren, const LaunchSelection& sel,
+                                    const struct ShaderLaunchReport& report, unsigned seconds_left);
+#endif
     static void PresentLoadingFrame(UiRenderer* ren, const LaunchSelection& sel, const char* stage_text,
                                     float progress_01, float elapsed_sec,
                                     const char* capture_ppm_path = nullptr,

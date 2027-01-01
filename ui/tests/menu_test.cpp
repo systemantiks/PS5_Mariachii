@@ -3,6 +3,7 @@
 
 #include "ui/ui_renderer.h"
 #include "ui/menu.h"
+#include "shader/launch_shader_prep.h"
 #include "ui/creator.h"
 #include "ui/tests/home_preview.h"
 #include "ui/tests/menu_surface.h"

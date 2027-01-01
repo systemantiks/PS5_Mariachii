@@ -9,6 +9,8 @@
 #include <array>
 #include <string>
 
+namespace mariachii::shader { struct LaunchShaderProgress; }
+
 namespace mariachii::ui {
 
 inline float Unit(float v) { return std::clamp(v, 0.f, 1.f); }
@@ -65,6 +67,16 @@ struct MenuMotion {
 void DrawLaunchPlate(UiRenderer& r, bool dark, int cover, int background, int wheel,
                      const char* title, const char* monogram, const float* a, const float* b,
                      float phase = 1.f, TileRect source = {});
+
+#ifndef MARIACHII_PUBLIC_BUILD
+struct ShaderLaunchReport {
+    std::string heading, timing, counts, detail;
+};
+const ShaderLaunchReport& RecordShaderLaunch(const std::string& game, const shader::LaunchShaderProgress& p,
+                                            uint64_t elapsed_ns, bool manual);
+const ShaderLaunchReport* LastShaderLaunch(const std::string& game);
+void DrawShaderReport(UiRenderer& r, bool dark, const ShaderLaunchReport& report, unsigned seconds_left);
+#endif
 
 struct Atmosphere {
     Color light{}, accent{};

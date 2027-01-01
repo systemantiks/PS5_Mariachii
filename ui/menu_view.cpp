@@ -908,7 +908,7 @@ void MenuPainter::SettingsPanel() {
                 c.offline ? words.privacy : words.events_hint,
                 c.offline ? words.privacy : words.download_hint,
 #ifndef MARIACHII_PUBLIC_BUILD
-                "Compile available shaders while loading. Press Circle to skip.",
+                "Every normal launch. To retest cached shaders, open a game’s Details.",
 #endif
 #if defined(MARIACHII_TESTER_BUILD) && !defined(MARIACHII_PUBLIC_BUILD)
                 words.clear_details

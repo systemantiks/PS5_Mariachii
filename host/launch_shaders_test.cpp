@@ -54,6 +54,19 @@ static bool Test(bool maxwell) {
     sources[0].size = 512u << 10;
     const auto cold = PrepareLaunchShaders(sources, env, {});
     CHECK(cold.bytes == cold.total && cold.compiled == 1 && !cold.skipped && !cold.cached);
+    CHECK(cold.compile_ns && !cold.recompiled);
+    const auto warm = PrepareLaunchShaders(sources, env, {});
+    CHECK(warm.cached == 1 && !warm.compiled && !warm.compile_ns);
+    const auto manual = [&](auto cancel) {
+        return PrepareLaunchShaders(sources, env, cancel, 10'000'000'000ull, LaunchShaderMode::Recompile);
+    };
+    CHECK(manual([](const auto&) { return true; }).cancelled);
+    // More runs than the per-key variant cap exercise duplicate insertion.
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        const auto rerun = manual(nullptr);
+        CHECK(rerun.compiled == 1 && rerun.recompiled == 1 && rerun.compile_ns);
+        CHECK(!rerun.cached && !rerun.cancelled && !rerun.skipped);
+    }
     CHECK(PrepareLaunchShaders(sources, env, {}).cached == 1);
     const auto before = GetSpirvCompileStats();
     const auto pair = CompileSwitch2GraphicsPairToSpirv(memory.data(), vs, vs, fs, fs, &env);
@@ -77,6 +90,9 @@ static bool Test(bool maxwell) {
     const LaunchShaderSource split[] = {{fs - start, sources[0].read},
         {256, [&](size_t pos, size_t n) { return std::span<const uint8_t>(memory).subspan(fs + pos, n); }}};
     CHECK(!PrepareLaunchShaders(split, env, {}).compiled);
+    const auto fresh = manual(nullptr);
+    CHECK(fresh.compiled == 1 && !fresh.recompiled && !fresh.cached);
+    CHECK(PrepareLaunchShaders(sources, env, {}).cached == 1);
     if (maxwell) {
         // A direct uniform load does not need a live texture or storage descriptor.
         const uint64_t body[] = {0x001f8000fc0007e0ull, 0xef9000000007ff00ull, 0xe30000000007000full};
@@ -89,7 +105,8 @@ static bool Test(bool maxwell) {
     const auto bad = PrepareLaunchShaders(sources, env, {});
     CHECK(!bad.compiled && !bad.cached);
     sources[0].read = [](size_t, size_t) { return std::span<const uint8_t>{}; };
-    CHECK(PrepareLaunchShaders(sources, env, {}).read_errors == 1);
+    const auto failed = manual(nullptr);
+    CHECK(failed.read_errors == 1 && failed.unread_bytes == failed.bytes && !failed.compile_ns);
     return true;
 }
 
