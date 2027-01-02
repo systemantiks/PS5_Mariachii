@@ -339,6 +339,22 @@ struct ResidencyUnitTest {
         boot = {};
         CHECK(!boot.Observe(true, 0u, 2048u * mib));
         CHECK(!boot.Observe(false, 60u, 512u * mib));
+        // Both short fades keep their mappings. Even after the old 12-frame
+        // trigger the scene should still be resident when 3D returns.
+        for (const auto frames : {35u, 43u}) {
+            for (uint32_t f = 1; f <= frames; ++f)
+                CHECK(!SceneResidency::ShouldPurge(f, f, 0, 1630 * mib, 18 * mib));
+        }
+        CHECK(!SceneResidency::ShouldPurge(7, 7, 64 * mib, 768 * mib, 16 * mib));
+        CHECK(SceneResidency::ShouldPurge(0, 8, 32 * mib, 4096 * mib, 192 * mib));
+        CHECK(!SceneResidency::ShouldPurge(12, 12, 32 * mib - 1, 2048 * mib, 64 * mib));
+        CHECK(!SceneResidency::ShouldPurge(11, 11, 0, 256 * mib, 8 * mib));
+        CHECK(SceneResidency::ShouldPurge(12, 12, 0, 1024 * mib - 1, 64 * mib));
+        CHECK(SceneResidency::ShouldPurge(12, 12, 0, 1400 * mib, 16 * mib));
+        CHECK(!SceneResidency::ShouldPurge(12, 12, 0, 1024 * mib, 32 * mib));
+        CHECK(SceneResidency::ShouldPurge(12, 12, 0, UINT64_MAX, UINT64_MAX));
+        CHECK(!SceneResidency::ShouldPurge(119, 119, 0, 4096 * mib, 128 * mib));
+        CHECK(SceneResidency::ShouldPurge(120, 120, 0, 4096 * mib, 128 * mib));
         CHECK(!SceneResidency::Steady(19, 0, false));
         CHECK(SceneResidency::Steady(20, 0, false));
         CHECK(!SceneResidency::Steady(100, 1, false));

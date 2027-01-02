@@ -29,6 +29,7 @@ enum class DevCondClass : uint8_t {
     CoreSched = 2,
     ArbBucket = 3,
     MtxBucket = 4,
+    CvBucket = 5,
 };
 
 struct CondBindSlot {
@@ -217,6 +218,7 @@ Microkernel::ScopedCondMutexBinding Microkernel::AssertCondMutexBinding(
             if (cv == &guest_threads_[idx].sched_cv) expected_class = DevCondClass::CoreSched;
             else if (cv == &guest_threads_[idx].addr_cv) expected_class = DevCondClass::ArbBucket;
             else if (cv == &guest_threads_[idx].mutex_cv) expected_class = DevCondClass::MtxBucket;
+            else if (cv == &guest_threads_[idx].condition_cv) expected_class = DevCondClass::CvBucket;
         }
     }
 
@@ -232,6 +234,11 @@ Microkernel::ScopedCondMutexBinding Microkernel::AssertCondMutexBinding(
         if (!is_mtx_bucket_mtx()) {
             ReportCondBindingViolation(site, "mutex_cv waited with non-MtxBucket mutex", cv, mtx, nullptr);
         }
+    } else if (expected_class == DevCondClass::CvBucket) {
+        const auto b = reinterpret_cast<uintptr_t>(&cv_buckets_[0]);
+        const auto e = reinterpret_cast<uintptr_t>(&cv_buckets_[kSyncBuckets]);
+        if (mtx_addr < b || mtx_addr >= e || mtx != &cv_buckets_[(mtx_addr - b) / sizeof(CvBucket)].mtx)
+            ReportCondBindingViolation(site, "condition_cv waited with non-CvBucket mutex", cv, mtx, nullptr);
     } else {
         if (cv == &event_cv_ && mtx != &event_mtx_) {
             ReportCondBindingViolation(site, "event_cv_ waited with wrong mutex", cv, mtx, &event_mtx_);
@@ -457,6 +464,7 @@ bool Microkernel::PollQueuedGrant(pthread_mutex_t& lock, uint32_t core, bool& po
 bool Microkernel::FinishConditionWait(CvBucket& cb, CvWaiter& node, cpu::CpuState& state,
                                        uint64_t deadline, int64_t timeout_ns) {
     const auto cv_addr = node.cv_addr;
+    auto* const cv = node.wake_cv ? node.wake_cv : &cb.cv;
     const auto mutex_addr = state.x[0];
     const auto tag = static_cast<uint32_t>(state.x[2]);
     auto* cv_word = reinterpret_cast<std::atomic<uint32_t>*>(fastmem_base_ + cv_addr);
@@ -470,7 +478,7 @@ bool Microkernel::FinishConditionWait(CvBucket& cb, CvWaiter& node, cpu::CpuStat
                 continue;
             }
             if (timeout_ns < 0) {
-                MARIACHII_COND_WAIT(&cb.cv, &cb.mtx, "WaitProcessWideKey");
+                MARIACHII_COND_WAIT(cv, &cb.mtx, "WaitProcessWideKey");
                 continue;
             }
             const uint64_t now_ns = ipc_.GuestNowNs();
@@ -503,7 +511,7 @@ bool Microkernel::FinishConditionWait(CvBucket& cb, CvWaiter& node, cpu::CpuStat
             ts.tv_sec += static_cast<time_t>(wait_ns / 1'000'000'000ull);
             ts.tv_nsec += static_cast<long>(wait_ns % 1'000'000'000ull);
             if (ts.tv_nsec >= 1000000000) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000; }
-            MARIACHII_COND_TIMEDWAIT(&cb.cv, &cb.mtx, &ts, "WaitProcessWideKeyTimed");
+            MARIACHII_COND_TIMEDWAIT(cv, &cb.mtx, &ts, "WaitProcessWideKeyTimed");
         }
         if (node.prev != nullptr) node.prev->next = node.next;
         else cb.head = node.next;
@@ -710,8 +718,10 @@ uint64_t Microkernel::SvcSignalToAddress(uint64_t addr, uint32_t sig_type, int32
 
     pthread_mutex_lock(&b.mtx);
     int32_t waiting = 0;
+    ArbBucket::Waiter* first = nullptr;
     for (ArbBucket::Waiter* w = b.head; w != nullptr; w = w->next) {
         if (w->addr == addr) {
+            if (!first || (count > 0 && w->priority < first->priority)) first = w;
             ++waiting;
         }
     }
@@ -761,15 +771,18 @@ uint64_t Microkernel::SvcSignalToAddress(uint64_t addr, uint32_t sig_type, int32
         }
         w.woken.store(true, std::memory_order_release); // final access
     };
-    if (count <= 0 || count >= waiting) {
+    if (waiting == 1) {
+        wake(*first);
+    } else if (count <= 0 || count >= waiting) {
         for (auto* w = b.head; w;) {
             auto* next = w->next;
             if (w->addr == addr) wake(*w);
             w = next;
         }
     } else {
-        // Partial signals choose the highest priority, then FIFO on ties.
-        for (int32_t woke = 0; woke < count; ++woke) {
+        // Reuse the priority/FIFO winner found while counting the waiters.
+        wake(*first);
+        for (int32_t woke = 1; woke < count; ++woke) {
             ArbBucket::Waiter* best = nullptr;
             for (auto* w = b.head; w; w = w->next) {
                 if (w->addr == addr && (!best || w->priority < best->priority))
@@ -790,29 +803,34 @@ void Microkernel::SignalProcessWideKeyImpl(uint64_t cv_addr, int32_t count) {
     auto* cv_word = reinterpret_cast<std::atomic<uint32_t>*>(fastmem_base_ + cv_addr);
     CvBucket& cb = CvBucketFor(cv_addr);
     pthread_mutex_lock(&cb.mtx);
-    int32_t woken = 0;
-    while (count <= 0 || woken < count) {
-        CvWaiter* best = nullptr;
-        int32_t best_prio = INT32_MAX;
-        for (CvWaiter* w = cb.head; w != nullptr; w = w->next) {
-            if (w->cv_addr == cv_addr && !w->signaled && w->priority < best_prio) {
-                best_prio = w->priority;
-                best = w;
-            }
-        }
-        if (best == nullptr) break;
-        __atomic_store_n(&best->signaled, true, __ATOMIC_RELEASE);
-        ++woken;
-    }
+    bool shared = false;
+    auto wake = [&](CvWaiter& w) {
+        __atomic_store_n(&w.signaled, true, __ATOMIC_RELEASE);
+        if (w.wake_cv) pthread_cond_signal(w.wake_cv);
+        else shared = true;
+    };
+    // The condition mutex pins every selected node until this signal returns.
+    // Select in priority/FIFO order for partial signals, visit each node once
+    // for wake-all. Never wake a private waiter on a different guest key.
     bool any_left = false;
-    for (CvWaiter* w = cb.head; w != nullptr; w = w->next) {
-        if (w->cv_addr == cv_addr && !w->signaled) {
-            any_left = true;
-            break;
+    for (;;) {
+        CvWaiter* best = nullptr;
+        any_left = false;
+        for (CvWaiter* w = cb.head; w != nullptr; w = w->next) {
+            if (w->cv_addr != cv_addr || w->signaled) continue;
+            if (count <= 0) {
+                wake(*w);
+                continue;
+            }
+            if (best) any_left = true;
+            if (!best || w->priority < best->priority) best = w;
         }
+        if (!best) break;
+        wake(*best);
+        if (!any_left || --count == 0) break;
     }
     if (!any_left) cv_word->store(0u, std::memory_order_release);
-    if (woken > 0) pthread_cond_broadcast(&cb.cv);
+    if (shared) pthread_cond_broadcast(&cb.cv);
     pthread_mutex_unlock(&cb.mtx);
 }
 
@@ -882,6 +900,7 @@ pthread_cond_t* Microkernel::PrivateWaitCv(const cpu::CpuState& state, PrivateCv
     if (HOT_PARAM(arb_direct_wake) && state.tpidrro_el0 >= kThreadTlsBaseVa) {
         const uint64_t slot = (state.tpidrro_el0 - kThreadTlsBaseVa) >> 12;
         if (slot < kMaxGuestThreads && &guest_threads_[slot].handle.state == &state) {
+            if (kind == PrivateCvKind::Condition) return &guest_threads_[slot].condition_cv;
             return (kind == PrivateCvKind::Mutex) ? &guest_threads_[slot].mutex_cv
                                                   : &guest_threads_[slot].addr_cv;
         }

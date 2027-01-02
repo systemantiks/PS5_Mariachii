@@ -6,6 +6,35 @@
 
 namespace mariachii::replay_detail {
 
+static bool TestAliasSnapshot(gpu::ParallelRecorder& rec) {
+    constexpr uint64_t page = cpu::kDirtyPageSize;
+    constexpr uint64_t src = (8ull << 20) - page, dst = (256ull << 20) - page;
+    std::vector<uint8_t> pages(4 * cpu::kDirtyPageEntries);
+    uint8_t* ring[4]{};
+    for (uint32_t i = 0; i < 4; ++i) ring[i] = pages.data() + i * cpu::kDirtyPageEntries;
+    rec.SetDirtyPageRing(ring);
+    rec.SetCurrentDirtyTableIndex(0, false);
+    rec.AddHwAliasRange(dst, src, 3 * page);
+    rec.BeginDirtyPageSnapshot();
+    ring[3][src / page + 1] = cpu::kDirtyPageCpuBit;
+    ring[0][dst / page + 2] = cpu::kDirtyPageGpuReadbackBit;
+    bool ok = rec.IsCpuDirtyPageRange(dst, 2 * page) &&
+              !rec.IsDirtyPageRangeCurFrame(dst, 2 * page) &&
+              !rec.IsCpuDirtyPageRange(src + 2 * page, page) &&
+              rec.IsDirtyPageRangeCurFrame(src + 2 * page, page) &&
+              !rec.IsDirtyPageRange(src + 3 * page, page);
+    rec.RemoveHwAliasRange(dst, 3 * page);
+    ok &= rec.IsCpuDirtyPageRange(dst + page, page);
+    rec.SetCurrentDirtyTableIndex(0, false);
+    rec.BeginDirtyPageSnapshot();
+    ok &= !rec.IsCpuDirtyPageRange(dst + page, page) &&
+          !rec.IsDirtyPageRangeCurFrame(src + 2 * page, page);
+    uint8_t* empty[4]{};
+    rec.SetDirtyPageRing(empty);
+    rec.SetCurrentDirtyTableIndex(0);
+    return ok;
+}
+
 static bool TestShaderRemap(gpu::ParallelRecorder& rec, uint8_t* memory) {
     // Three GPU pages across a dirty-table boundary, with an EXIT on the last page.
     constexpr uint64_t code = 0x4c03ff0, middle = code + 16, end = middle + 4096;
@@ -55,6 +84,12 @@ static bool TestShaderRemap(gpu::ParallelRecorder& rec, uint8_t* memory) {
     ok &= !verify(6);
     stamp();  // Discontiguous backing must keep taking the full verification path.
     ok &= verify(7) && mapping.reads == 3;
+    dirty[(middle + 0x8000) >> cpu::kDirtyPageShift] = cpu::kDirtyPageCpuBit;
+    ok &= verify(7) && mapping.reads == 0; // Unrelated data between code pages.
+    dirty[(middle + 0x8000) >> cpu::kDirtyPageShift] = 0;
+    dirty[mapping.middle_cpu >> cpu::kDirtyPageShift] = cpu::kDirtyPageCpuBit;
+    ok &= verify(7) && mapping.reads == 3;
+    dirty[mapping.middle_cpu >> cpu::kDirtyPageShift] = 0;
     memory[mapping.middle_cpu] = 0;
     ok &= !verify(8);
     mapping.middle_cpu = middle;
@@ -258,6 +293,10 @@ int RunVkMultiFrameSelfTest(bool force_sw, uint32_t serial_ns_limit) {
     };
 
     int errs = 0;
+    if (!TestAliasSnapshot(rec)) {
+        std::fprintf(stderr, "vk-self-test FAIL: dirty alias snapshot coverage\n");
+        ++errs;
+    }
     if (!TestShaderRemap(rec, fastmem)) {
         std::fprintf(stderr, "vk-self-test FAIL: shader page remap and dirty tracking\n");
         ++errs;

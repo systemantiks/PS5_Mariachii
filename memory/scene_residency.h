@@ -91,6 +91,17 @@ struct InitialLoadReserve {
 // The renderer can identify interactive 3D workloads before the conservative
 // boot window expires. Loading, fragmented and pressure paths keep their reserve.
 struct SceneResidency {
+    // Short fades can look like loading screens while all scene assets remain
+    // mapped. Only discard them on an unload, real pressure or a sustained load.
+    static constexpr bool ShouldPurge(uint32_t light, uint32_t ui, uint64_t unmapped,
+                                      uint64_t free, uint64_t largest) {
+        if (ui >= 8u && unmapped >= (32ull << 20)) return true;
+        if (light < 12u) return false;
+        if (free == UINT64_MAX || free < (1024ull << 20) ||
+            (free < ColdReserve::kStorageFloor && largest < (32ull << 20))) return true;
+        return light >= 120u;
+    }
+
     static constexpr bool Steady(uint32_t streak, uint32_t video_cooldown, bool transition) {
         return streak >= 20u && !video_cooldown && !transition;
     }

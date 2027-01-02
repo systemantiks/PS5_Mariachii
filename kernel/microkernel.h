@@ -276,6 +276,7 @@ private:
     friend class state::Ram;
     friend class state::Process;
     friend class DisplayHandoffTest;
+    friend struct ConditionWakeTest;
     friend void IpcHle::TickVsync();
     friend uint64_t IpcHle::SendSyncRequest(uint32_t, uint64_t, uint32_t, uint32_t, cpu::CpuState*);
     friend class IpcHle;
@@ -383,6 +384,7 @@ private:
         bool signaled = false;
         CvWaiter* prev = nullptr;
         CvWaiter* next = nullptr;
+        pthread_cond_t* wake_cv = nullptr;
     };
     struct MtxWaiter {
         uint64_t addr = 0;
@@ -409,6 +411,12 @@ private:
         pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
         CvWaiter* head = nullptr;
         CvWaiter* tail = nullptr;
+        // Pause and shutdown must reach both wake routes under mtx.
+        void NotifyAllLocked() {
+            for (auto* w = head; w; w = w->next)
+                if (w->wake_cv) pthread_cond_signal(w->wake_cv);
+            pthread_cond_broadcast(&cv);
+        }
     };
     MtxBucket mtx_buckets_[kSyncBuckets]{};
     CvBucket cv_buckets_[kSyncBuckets]{};
@@ -426,7 +434,7 @@ private:
     void WakeCoresInMask(uint64_t core_mask);
     bool AnyCoreIdleInMask(uint64_t mask) const;
     bool ShouldPreemptCoreLocked(uint32_t c) const;
-    enum class PrivateCvKind { Mutex, Addr };
+    enum class PrivateCvKind { Mutex, Addr, Condition };
     pthread_cond_t* PrivateWaitCv(const cpu::CpuState& state, PrivateCvKind kind);
     bool PollQueuedGrant(pthread_mutex_t& lock, uint32_t core, bool& polling,
                          const std::atomic<bool>& granted);
@@ -524,6 +532,7 @@ private:
         pthread_cond_t sched_cv = PTHREAD_COND_INITIALIZER;
         pthread_cond_t mutex_cv = PTHREAD_COND_INITIALIZER;
         pthread_cond_t addr_cv = PTHREAD_COND_INITIALIZER;
+        pthread_cond_t condition_cv = PTHREAD_COND_INITIALIZER;
         uint64_t entry_pc = 0;
         uint64_t arg0 = 0;
         uint64_t sp = 0;

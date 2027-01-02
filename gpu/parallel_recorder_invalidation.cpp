@@ -169,7 +169,10 @@ void ParallelRecorder::SnapshotAndPromoteDirtyPages() {
         frame_hw_aliases_ = hw_aliases_;
         frame_hw_alias_min_ = UINT64_MAX;
         frame_hw_alias_max_ = 0;
+        if (!frame_hw_aliases_.empty()) frame_alias_coverage_ = {};
         for (const auto& al : frame_hw_aliases_) {
+            frame_alias_coverage_.Include(al.dst, al.size);
+            frame_alias_coverage_.Include(al.src, al.size);
             if (al.dst < frame_hw_alias_min_) frame_hw_alias_min_ = al.dst;
             if (al.src < frame_hw_alias_min_) frame_hw_alias_min_ = al.src;
             if (al.dst + al.size > frame_hw_alias_max_) frame_hw_alias_max_ = al.dst + al.size;

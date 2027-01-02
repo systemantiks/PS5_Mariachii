@@ -450,8 +450,7 @@ void ParallelRecorder::RunWorkerBgRefreshSsbos(Worker& w) {
                 if (use_dp && (caddr & (cpu::kDirtyPageSize - 1u)) == 0u && (take - off) >= kDpSkip) {
                     const uint32_t slot = static_cast<uint32_t>((caddr >> cpu::kDirtyPageShift) & cpu::kDirtyPageMask);
                     if (slot + 32u <= cpu::kDirtyPageMask + 1u &&
-                        (no_hw_aliases || (caddr + kDpSkip <= frame_hw_alias_min_) ||
-                         (caddr >= frame_hw_alias_max_))) {
+                        (no_hw_aliases || !MayHaveFrameAlias(caddr, caddr + kDpSkip - 1u))) {
 #ifdef __AVX2__
                         const __m256i v0 = _mm256_loadu_si256(
                             reinterpret_cast<const __m256i*>((use_dirty_ring_ ? dp_cur_ : guest_dirty_pages_) + slot));
@@ -1084,8 +1083,7 @@ void ParallelRecorder::RunWorkerCopyAndRefresh(Worker& w) {
                     if (use_dp && (caddr & (cpu::kDirtyPageSize - 1u)) == 0u && (take - off) >= kDpSkip) {
                         const uint32_t slot = static_cast<uint32_t>((caddr >> cpu::kDirtyPageShift) & cpu::kDirtyPageMask);
                         if (slot + 32u <= cpu::kDirtyPageMask + 1u &&
-                            (no_hw_aliases || (caddr + kDpSkip <= frame_hw_alias_min_) ||
-                             (caddr >= frame_hw_alias_max_))) {
+                            (no_hw_aliases || !MayHaveFrameAlias(caddr, caddr + kDpSkip - 1u))) {
 #ifdef __AVX2__
                             const __m256i v0 = _mm256_loadu_si256(
                                 reinterpret_cast<const __m256i*>((use_dirty_ring_ ? dp_cur_ : guest_dirty_pages_) + slot));

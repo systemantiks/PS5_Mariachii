@@ -66,7 +66,7 @@ bool Microkernel::NotifyPause() {
     for (auto& mb : mtx_buckets_) wake(mb);
     for (auto& cb : cv_buckets_) {
         if (!acquire(cb.mtx)) continue;
-        if (cb.head) pthread_cond_broadcast(&cb.cv);
+        if (cb.head) cb.NotifyAllLocked();
         pthread_mutex_unlock(&cb.mtx);
     }
     return complete;

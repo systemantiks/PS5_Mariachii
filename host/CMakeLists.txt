@@ -730,6 +730,15 @@ add_test(NAME mariachii_nro_dm_page_probe
             --arg "dm_scene_transition.nro --page-probe"
             --heap-mib 384 --dm-mib 256 --expect-exit --expect-zero-swap
             --expect-min-unpacks 128 --expect-sdmc-file dm_page_probe.txt:PAGE_PROBE_OK)
+if(EXISTS "${OUNCE_ROMS_DIR}/dm_scene_transition.nro")
+    add_test(NAME mariachii_nro_dm_same_scene
+        COMMAND mariachii-run-nro "${OUNCE_ROMS_DIR}/dm_scene_transition.nro"
+                --arg "dm_scene_transition.nro --ctest --same-scene"
+                --dm-mib 4096 --frames 92 --expect-exit --expect-rgb 960,540,220,85,55,10)
+    set_tests_properties(mariachii_nro_dm_same_scene PROPERTIES
+        ENVIRONMENT "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation"
+        FAIL_REGULAR_EXPRESSION "transitions=[1-9]|Validation Error:|Validation Warning:|VUID-")
+endif()
 add_test(NAME mariachii_nro_dm_scene_transition
     COMMAND mariachii-run-nro "${OUNCE_ROMS_DIR}/dm_scene_transition.nro"
             --arg "dm_scene_transition.nro --ctest"

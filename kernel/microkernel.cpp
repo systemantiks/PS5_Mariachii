@@ -160,6 +160,7 @@ bool Microkernel::Init(cpu::A64Jit* jit, uint8_t* fastmem_base, platform::VideoO
         pthread_cond_init(&gt.sched_cv, nullptr);
         pthread_cond_init(&gt.mutex_cv, nullptr);
         pthread_cond_init(&gt.addr_cv, nullptr);
+        pthread_cond_init(&gt.condition_cv, nullptr);
     }
     for (size_t i = 0; i < kArbBuckets; ++i) {
         InitPiMutex(&buckets_[i].mtx);
@@ -556,7 +557,7 @@ void Microkernel::RequestStop() {
     }
     for (auto& cb : cv_buckets_) {
         pthread_mutex_lock(&cb.mtx);
-        pthread_cond_broadcast(&cb.cv);
+        cb.NotifyAllLocked();
         pthread_mutex_unlock(&cb.mtx);
     }
     for (auto& mb : mtx_buckets_) {
@@ -567,8 +568,7 @@ void Microkernel::RequestStop() {
         pthread_cond_broadcast(&mb.cv);
         pthread_mutex_unlock(&mb.mtx);
     }
-    // All three per-thread CV classes (sched_cv under cs.mtx, addr_cv under b.mtx,
-    // mutex_cv under mb.mtx) have now been signaled under their owning mutexes.
+    // All per-thread CVs have now been signaled under their owning mutexes.
     ipc_.SignalStop();
 }
 
@@ -588,9 +588,11 @@ void Microkernel::Shutdown() {
         MARIACHII_COND_CLEAR(&gt.sched_cv);
         MARIACHII_COND_CLEAR(&gt.mutex_cv);
         MARIACHII_COND_CLEAR(&gt.addr_cv);
+        MARIACHII_COND_CLEAR(&gt.condition_cv);
         pthread_cond_destroy(&gt.sched_cv);
         pthread_cond_destroy(&gt.mutex_cv);
         pthread_cond_destroy(&gt.addr_cv);
+        pthread_cond_destroy(&gt.condition_cv);
     }
     MARIACHII_COND_CLEAR(&main_sched_cv_);
     MARIACHII_COND_CLEAR(&main_mutex_cv_);

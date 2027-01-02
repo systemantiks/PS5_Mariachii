@@ -1073,6 +1073,7 @@ int main(int argc, char *argv[]) {
     bool menu_hitch = false, menu_stall = false, menu_fast = false;
     bool menu_audio = false, menu_controls = false, menu_step = false;
     bool ui_load_mode = false;
+    bool same_scene = false;
     bool heavy_frag_mode = false;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--page-probe") == 0) {
@@ -1099,6 +1100,8 @@ int main(int argc, char *argv[]) {
             ctest_mode = true;
         } else if (strcmp(argv[i], "--ui-load") == 0) {
             ui_load_mode = true;
+        } else if (strcmp(argv[i], "--same-scene") == 0) {
+            same_scene = true;
         } else if (strcmp(argv[i], "--heavy-frag") == 0) {
             heavy_frag_mode = true;
         }
@@ -1218,6 +1221,17 @@ int main(int argc, char *argv[]) {
         padUpdate(&pad);
         render_3d_scene_frame(&app, scene.tex_count, 220.0f / 255.0f, 85.0f / 255.0f,
                               55.0f / 255.0f);
+    }
+
+    // A light interval with no teardown must retain the active scene.
+    if (same_scene) {
+        for (unsigned f = 0; f < 43; ++f) render_loading_frame(&app, 32);
+        for (unsigned f = 0; f < 4; ++f)
+            render_3d_scene_frame(&app, scene.tex_count, 220.0f / 255.0f, 85.0f / 255.0f, 55.0f / 255.0f);
+        free_scene_assets(&app, &scene);
+        if (frag_raw) free(frag_raw);
+        shutdown_app(&app);
+        return 0;
     }
 
     // Phase 2: loading-screen frames (ui_load_mode tears down Scene 1 at f=0 and draws 64 UI quads/frame;

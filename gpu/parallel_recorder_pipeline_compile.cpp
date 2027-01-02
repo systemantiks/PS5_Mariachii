@@ -849,7 +849,9 @@ void ParallelRecorder::RecordShaderCodeStamp(uint64_t gpu_va, uint64_t cpu_va, c
     AddMergedShaderSpan(shader_gva_spans_, gpu_va & ~0xFFFull, (gpu_va + hashed + 0xFFFull) & ~0xFFFull);
     AddExactShaderSpan(shader_exact_gva_spans_, gpu_va, gpu_va + hashed);
     for (const auto& cc : cpu_chunks) {
-        AddMergedShaderSpan(shader_cpu_spans_, cc.first, cc.second);
+        // A write in a gap between mapped code pages must not force a walk
+        // of every stamp at both verification points in the same frame.
+        AddExactShaderSpan(shader_cpu_spans_, cc.first, cc.second);
     }
 }
 

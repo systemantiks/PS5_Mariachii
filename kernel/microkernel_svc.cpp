@@ -1734,6 +1734,7 @@ bool Microkernel::HandleSvc(cpu::CpuState& state) {
         // (even on timeout_ns == 0) and only Signal clears it when no waiters remain.
         cv_word->store(1u, std::memory_order_release);
         if (timeout_ns != 0) {
+            node.wake_cv = PrivateWaitCv(state, PrivateCvKind::Condition);
             node.prev = cb.tail;
             if (cb.tail != nullptr) cb.tail->next = &node;
             else cb.head = &node;

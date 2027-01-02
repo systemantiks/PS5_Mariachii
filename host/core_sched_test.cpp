@@ -71,6 +71,85 @@ struct PresentShutdownTest {
 };
 } // namespace mariachii::gpu
 
+namespace mariachii::kernel {
+struct ConditionWakeTest {
+    static bool Run() {
+        auto k = std::make_unique<Microkernel>();
+        std::atomic<uint32_t> mem[16384]{};
+        if (!k->Init(nullptr, reinterpret_cast<uint8_t*>(mem))) return false;
+        constexpr uint64_t key = 0x2000, mutex = 0x1000;
+        uint64_t other = key + 4;
+        auto& bucket = k->CvBucketFor(key);
+        while (other < sizeof(mem) && &k->CvBucketFor(other) != &bucket) other += 4;
+        if (other >= sizeof(mem)) return false;
+        cpu::CpuState main{}, fallback{};
+        cpu::CpuState* states[6]{};
+        for (unsigned i = 0; i < 6; ++i) {
+            main.svc_num = kSvcCreateThread;
+            main.x[1] = 0x1000;
+            main.x[2] = 0;
+            main.x[3] = 0x8000;
+            main.x[4] = (i == 1 || i == 2) ? 25 : 38;
+            main.x[5] = i;
+            if (!k->HandleSvc(main) || main.x[0]) return false;
+            const unsigned slot = main.x[1] & 255u;
+            auto& gt = k->guest_threads_[slot];
+            // A copied state must use the shared route even with matching TLS.
+            states[i] = i == 2 ? &fallback : &gt.handle.state;
+            states[i]->tpidrro_el0 = Microkernel::kThreadTlsBaseVa + slot * 4096;
+            states[i]->core_id = i;
+            states[i]->x[2] = main.x[1];
+            if (k->PrivateWaitCv(*states[i], Microkernel::PrivateCvKind::Condition) !=
+                (i == 2 ? nullptr : &gt.condition_cv)) return false;
+        }
+        auto wait = [&](unsigned i, uint64_t ns) {
+            auto& s = *states[i];
+            s.svc_num = kSvcWaitProcessWideKeyAtomic;
+            s.x[0] = mutex + 4 * i;
+            s.x[1] = i == 5 ? other : key;
+            s.x[3] = ns;
+            return k->HandleSvc(s);
+        };
+        mem[mutex / 4] = states[0]->x[2];
+        if (!wait(0, 1'000'000) || states[0]->x[0] != 0xea01 || mem[key / 4] != 1 ||
+            mem[mutex / 4] != 0 || bucket.head) return false;
+
+        std::atomic<unsigned> done{0};
+        std::vector<std::thread> threads;
+        auto until = [](auto ready) {
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!ready()) {
+                if (std::chrono::steady_clock::now() >= limit) return false;
+                std::this_thread::yield();
+            }
+            return true;
+        };
+        bool ok = true;
+        for (unsigned i = 0; i < 6 && ok; ++i) {
+            mem[mutex / 4 + i] = states[i]->x[2];
+            threads.emplace_back([&, i] {
+                if (wait(i, 5'000'000'000ull) && states[i]->x[0] == 0 &&
+                    (i == 5 || mem[mutex / 4 + i] == states[i]->x[2])) done.fetch_or(1u << i);
+            });
+            // Unlock is published after enqueue, under the condition lock.
+            ok = until([&] { return mem[mutex / 4 + i] == 0; });
+        }
+        auto signal = [&](int count, unsigned expected) {
+            k->SignalProcessWideKeyImpl(key, count);
+            return until([&] { return done == expected; }) &&
+                   mem[key / 4] == (expected == 31 ? 0u : 1u) && mem[other / 4] == 1;
+        };
+        // FIFO on equal priority, mixed wake routes, then all except the colliding key.
+        ok = ok && signal(1, 2) && signal(2, 7) && signal(0, 31);
+        k->RequestStop();
+        for (auto& t : threads) t.join();
+        ok = ok && done == 63 && !bucket.head && !bucket.tail;
+        k->Shutdown();
+        return ok;
+    }
+};
+} // namespace mariachii::kernel
+
 namespace {
 
 int TestHomebrewIdentity() {
@@ -2466,6 +2545,11 @@ int RunCoreSchedSelfTest() {
     if (TestHomebrewIdentity() != 0) return 1;
     if (TestMainBatchWake() != 0) return 1;
     if (TestAddressHandoff() != 0) return 1;
+    if (!kernel::ConditionWakeTest::Run()) {
+        std::fprintf(stderr, "FAIL: ConditionWakeTest\n");
+        return 1;
+    }
+    std::printf("PASS: ConditionWakeTest\n");
     if (TestMutexHandoff() != 0) return 1;
     if (TestArbitrateLockInvalidOwner() != 0) return 1;
     if (TestTransferMemoryHeapAndBss() != 0) return 1;

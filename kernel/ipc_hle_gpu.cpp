@@ -1799,12 +1799,8 @@ void IpcHle::FinalizeSealedFrameMetrics(const SealedFrameMetricsCtx& ctx,
 
 }
 
-    // Loading-screen / map-change memory reclaim detector:
-    // - Arms once >= 45 frames of active 3D gameplay (passes >= 8 && draws >= 256) have rendered.
-    // - Preserves that armed state across intermediate pause/save menus (passes > 8 || draws > 48).
-    // - Triggers when a low-draw non-video loading screen (passes <= 8 && draws <= 48 && computes <= 16)
-    //   persists for 12 consecutive frames (~0.2 s), purging old-map host GPU caches/pools once and
-    //   running GuestMemory's unthrottled in-RAM compression sweep until the new scene renders.
+// Arm after 45 active 3D frames. Keep the initial boot reserve separate from
+// the destructive transition path so a short fade retains the live scene.
 void IpcHle::UpdateSealedFrameTransition(uint32_t cur_pres_gen, uint64_t pres_num,
                                          size_t n_passes, size_t n_draws, size_t n_computes,
                                          bool& reset_static_vb_on_next_draw) {
@@ -1886,14 +1882,13 @@ void IpcHle::UpdateSealedFrameTransition(uint32_t cur_pres_gen, uint64_t pres_nu
             else s_loading_streak = 0u;
             ++s_ui_load_streak;
             s_non_loading_streak = 0u;
-            const bool fire_min = (s_loading_streak >= 12u);
-            const bool fire_ui_unmap = (s_ui_load_streak >= 8u && unmapped_b >= 32ull * 1024 * 1024);
+            uint64_t free_bytes = UINT64_MAX, largest = UINT64_MAX;
+            const bool have_memory = !s_transition_active &&
+                (s_loading_streak >= 12u || s_light_streak >= 120u) &&
+                platform::GetCachedDmStats(&free_bytes, &largest);
             // Arm the existing memory worker on the first pressured loading
             // screen. Keep video, render targets and all pipeline state intact.
-            uint64_t free_bytes = UINT64_MAX;
-            if (!s_transition_active && guest_mem_ && (fire_min || s_light_streak >= 120u) &&
-                !s_initial_reserve.finished &&
-                platform::GetCachedDmStats(&free_bytes) &&
+            if (guest_mem_ && have_memory && !s_initial_reserve.finished &&
                 s_initial_reserve.Observe(false, s_loading_streak, free_bytes, s_light_streak)) {
                 s_transition_active = true;
                 s_initial_reserve_active = true;
@@ -1918,7 +1913,9 @@ void IpcHle::UpdateSealedFrameTransition(uint32_t cur_pres_gen, uint64_t pres_nu
                                   static_cast<unsigned long long>(cur_free >> 20));
                 }
             }
-            if (!s_transition_active && s_scene_3d_frames >= 45u && (fire_min || fire_ui_unmap)) {
+            if (!s_transition_active && s_scene_3d_frames >= 45u &&
+                memory::SceneResidency::ShouldPurge(s_loading_streak, s_ui_load_streak,
+                                                     unmapped_b, free_bytes, largest)) {
                 s_transition_active = true;
                 scene_transitions_detected_.fetch_add(1u, std::memory_order_acq_rel);
                 s_scene_3d_frames = 0u;

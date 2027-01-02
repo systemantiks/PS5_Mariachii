@@ -230,9 +230,7 @@ inline bool ParallelRecorder::IsCpuDirtyPageRange(uint64_t cpu_va, uint64_t sz) 
     if (!HasDirtyPageTracking() || sz == 0ull) return false;
     const uint64_t end_va = cpu_va + sz - 1ull;
     if (IsCpuDirtyPageRangeRaw(cpu_va, end_va)) return true;
-    if (__builtin_expect(!frame_hw_aliases_.empty() &&
-                             cpu_va < frame_hw_alias_max_ && end_va >= frame_hw_alias_min_,
-                         0)) {
+    if (__builtin_expect(MayHaveFrameAlias(cpu_va, end_va), 0)) {
         const uint64_t rng_end = cpu_va + sz;
         for (const auto& al : frame_hw_aliases_) {
             if (cpu_va < al.dst + al.size && rng_end > al.dst) {
@@ -256,9 +254,7 @@ inline bool ParallelRecorder::IsDirtyPageRange(uint64_t cpu_va, uint64_t sz) con
     if (!HasDirtyPageTracking() || sz == 0ull) return false;
     const uint64_t end_va = cpu_va + sz - 1ull;
     if (IsDirtyPageRangeRaw(cpu_va, end_va)) return true;
-    if (__builtin_expect(!frame_hw_aliases_.empty() &&
-                             cpu_va < frame_hw_alias_max_ && end_va >= frame_hw_alias_min_,
-                         0)) {
+    if (__builtin_expect(MayHaveFrameAlias(cpu_va, end_va), 0)) {
         const uint64_t rng_end = cpu_va + sz;
         for (const auto& al : frame_hw_aliases_) {
             if (cpu_va < al.dst + al.size && rng_end > al.dst) {
@@ -281,8 +277,7 @@ inline bool ParallelRecorder::IsDirtyPageRange(uint64_t cpu_va, uint64_t sz) con
 inline bool ParallelRecorder::IsDirtyPageRangeCurFrame(uint64_t cpu_va, uint64_t sz) const {
     if (!HasDirtyPageTracking() || sz == 0ull) return false;
     const uint64_t end_va = cpu_va + sz - 1ull;
-    const bool may_alias = !frame_hw_aliases_.empty() &&
-                           cpu_va < frame_hw_alias_max_ && end_va >= frame_hw_alias_min_;
+    const bool may_alias = MayHaveFrameAlias(cpu_va, end_va);
     const uint64_t s0 = cpu_va >> cpu::kDirtyPageShift;
     const uint64_t s1 = end_va >> cpu::kDirtyPageShift;
     const uint64_t cnt = (s1 - s0) + 1ull;
@@ -355,9 +350,7 @@ inline bool ParallelRecorder::IsCpuDirtySlotCurOnly(uint32_t slot) const {
 inline bool ParallelRecorder::IsCpuDirtyPageCurFrame(uint64_t cpu_va) const {
     const uint32_t slot = static_cast<uint32_t>((cpu_va >> cpu::kDirtyPageShift) & cpu::kDirtyPageMask);
     if (IsCpuDirtySlotCurOnly(slot)) return true;
-    if (__builtin_expect(!frame_hw_aliases_.empty() &&
-                             cpu_va >= frame_hw_alias_min_ && cpu_va < frame_hw_alias_max_,
-                         0)) {
+    if (__builtin_expect(MayHaveFrameAlias(cpu_va, cpu_va), 0)) {
         for (const auto& al : frame_hw_aliases_) {
             if (cpu_va >= al.dst && cpu_va < al.dst + al.size) {
                 const uint64_t partner = al.src + (cpu_va - al.dst);
@@ -378,9 +371,7 @@ inline bool ParallelRecorder::IsCpuDirtyPageCurFrame(uint64_t cpu_va) const {
 inline bool ParallelRecorder::IsCpuDirtyPage(uint64_t cpu_va) const {
     const uint32_t slot = static_cast<uint32_t>((cpu_va >> cpu::kDirtyPageShift) & cpu::kDirtyPageMask);
     if (IsCpuDirtySlotRaw(slot)) return true;
-    if (__builtin_expect(!frame_hw_aliases_.empty() &&
-                             cpu_va >= frame_hw_alias_min_ && cpu_va < frame_hw_alias_max_,
-                         0)) {
+    if (__builtin_expect(MayHaveFrameAlias(cpu_va, cpu_va), 0)) {
         for (const auto& al : frame_hw_aliases_) {
             if (cpu_va >= al.dst && cpu_va < al.dst + al.size) {
                 const uint64_t partner = al.src + (cpu_va - al.dst);
@@ -401,9 +392,7 @@ inline bool ParallelRecorder::IsCpuDirtyPage(uint64_t cpu_va) const {
 inline bool ParallelRecorder::IsDirtyPageCurFrame(uint64_t cpu_va) const {
     const uint32_t slot = static_cast<uint32_t>((cpu_va >> cpu::kDirtyPageShift) & cpu::kDirtyPageMask);
     if (IsDirtySlotCurOnly(slot)) return true;
-    if (__builtin_expect(!frame_hw_aliases_.empty() &&
-                             cpu_va >= frame_hw_alias_min_ && cpu_va < frame_hw_alias_max_,
-                         0)) {
+    if (__builtin_expect(MayHaveFrameAlias(cpu_va, cpu_va), 0)) {
         for (const auto& al : frame_hw_aliases_) {
             if (cpu_va >= al.dst && cpu_va < al.dst + al.size) {
                 const uint64_t partner = al.src + (cpu_va - al.dst);
@@ -424,9 +413,7 @@ inline bool ParallelRecorder::IsDirtyPageCurFrame(uint64_t cpu_va) const {
 inline bool ParallelRecorder::IsDirtyPage(uint64_t cpu_va) const {
     const uint32_t slot = static_cast<uint32_t>((cpu_va >> cpu::kDirtyPageShift) & cpu::kDirtyPageMask);
     if (IsDirtySlotRaw(slot)) return true;
-    if (__builtin_expect(!frame_hw_aliases_.empty() &&
-                             cpu_va >= frame_hw_alias_min_ && cpu_va < frame_hw_alias_max_,
-                         0)) {
+    if (__builtin_expect(MayHaveFrameAlias(cpu_va, cpu_va), 0)) {
         for (const auto& al : frame_hw_aliases_) {
             if (cpu_va >= al.dst && cpu_va < al.dst + al.size) {
                 const uint64_t partner = al.src + (cpu_va - al.dst);

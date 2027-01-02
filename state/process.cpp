@@ -220,6 +220,7 @@ bool Process::Queue(K& k, cpu::CpuState& main) {
         } else if (item.site == Site::Condition) {
             auto& b = k.CvBucketFor(item.condition.cv_addr);
             if (item.order != Rank(b.tail) + (b.tail ? 1u : 0u)) return false;
+            item.condition.wake_cv = k.PrivateWaitCv(state, K::PrivateCvKind::Condition);
             Enqueue(b, item.condition);
         } else if (item.site == Site::Bsd) {
             // Socket waiters have no queue. Fix their starting point now so

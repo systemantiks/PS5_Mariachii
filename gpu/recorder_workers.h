@@ -17,6 +17,7 @@
 #include "platform/hot_config.h"
 #include "platform/ps5/video_out.h"
 #include "shader/pipeline_cache.h"
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <deque>
@@ -31,6 +32,28 @@ struct GameBackdrop;
 }
 
 namespace mariachii::gpu::recorder {
+
+// A negative filter for the immutable alias snapshot. A wide min/max range
+// between distant mappings can cover almost every buffer in a frame.
+struct FrameAliasCoverage {
+    static constexpr uint64_t kLimit = 1ull << 38;
+    static constexpr unsigned kShift = 22; // 4 MiB per bit, 8 KiB for the guest VA space
+    uint64_t bits[kLimit >> (kShift + 6)]{};
+
+    void Include(uint64_t start, uint64_t size) {
+        if (start >= kLimit || !size) return;
+        const auto end = start + std::min(size, kLimit - start) - 1;
+        for (auto i = start >> kShift; i <= (end >> kShift); ++i)
+            bits[i >> 6] |= 1ull << (i & 63u);
+    }
+
+    bool MayOverlap(uint64_t start, uint64_t last) const {
+        const auto a = start >> kShift, b = last >> kShift;
+        if (last >= kLimit || last < start || (a >> 6) != (b >> 6)) return true;
+        const auto mask = (UINT64_MAX << (a & 63u)) & (UINT64_MAX >> (63u - (b & 63u)));
+        return (bits[a >> 6] & mask) != 0;
+    }
+};
 
 class WorkerTransfers {
 protected:
@@ -97,6 +120,11 @@ protected:
     std::vector<HwAliasRange> frame_hw_aliases_;
     uint64_t frame_hw_alias_min_ = UINT64_MAX;
     uint64_t frame_hw_alias_max_ = 0;
+    FrameAliasCoverage frame_alias_coverage_;
+    bool MayHaveFrameAlias(uint64_t start, uint64_t last) const {
+        return start < frame_hw_alias_max_ && last >= frame_hw_alias_min_ &&
+               frame_alias_coverage_.MayOverlap(start, last);
+    }
     std::vector<uint32_t> worker_promoted_pages_[kMaxWorkers];
     static constexpr uint32_t kMaxDirtyPitchJobs = 16;
     TextureCache::ActiveDirtyPitchJob dirty_pitch_jobs_[kMaxDirtyPitchJobs]{};
