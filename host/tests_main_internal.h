@@ -129,6 +129,7 @@ void TestBareComputeSsbosAndDescriptorArrays();
 void TestPhase3MemoryInvariants();
 void TestFrameStatsCollector();
 void TestColdCacheInvariants();
+void TestSparseReadsAndCompilePolicy();
 void TestWave4And5PerformanceInvariants();
 void TestAdaptiveFrameGen();
 void TestTruthfulSyncClassifier();

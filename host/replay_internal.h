@@ -202,7 +202,7 @@ int RunMseqReplay(const char* mseq_path, const char* out_png, bool pass_dump, bo
                   size_t live_passes, double live_mae_limit);
 int TestFenceResults();
 int RunStage1SelfTest();
-bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec);
+bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec, bool cache_control);
 int RunVkMultiFrameSelfTest(bool force_sw, uint32_t serial_ns_limit);
 void RunVkSelfTestPart2(VkSelfTestCtx& ctx);
 void RunVkSelfTestPart3(VkSelfTestCtx& ctx);

@@ -1006,7 +1006,7 @@ void RunVkSelfTestPart2(VkSelfTestCtx& ctx) {
         }
     }
 
-    if (!TestEarlyPipelineBuilds(rec)) {
+    if (!TestEarlyPipelineBuilds(rec, vk.has_pipeline_creation_cache_control)) {
         std::fprintf(stderr, "vk-self-test FAIL: early pipeline publication or join\n");
         ++errs;
     } else {

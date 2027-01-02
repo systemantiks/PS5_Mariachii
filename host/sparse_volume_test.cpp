@@ -5,9 +5,15 @@
 #include "gpu/tegra_swizzle.h"
 #include "gpu/texture_cache.h"
 #include "gpu/vk_context.h"
+#include <thread>
 
 namespace mariachii::gpu {
 struct TextureWorkspaceTest {
+    static bool StagedLayers(TextureCache& cache, const uint8_t* source, size_t bytes) {
+        return cache.staging_.UsedBytes() == bytes &&
+               std::memcmp(cache.staging_.MappedBase(), source, bytes) == 0;
+    }
+
     static bool EvictionPolicy(const TextureCache& source) {
         TextureCache cache{};
         cache.cur_frame_ = 800;
@@ -722,6 +728,52 @@ int main() {
         CHECK(approx(rd[1][0], 0.0f) && approx(rd[1][1], 0.0f) && approx(rd[1][2], 1.03f), "dense tws=2 brick != blue");
     }
 
+    // ASTC 8x8 sources become BC3 on the GPU. Every layer contains a
+    // different constant colour, so untiled staging must match the input.
+    {
+        constexpr uint64_t base = 0x400000000ull, cpu = 16u << 20;
+        constexpr uint32_t layers = 32u, stride = 128u * 128u * 16u;
+        constexpr size_t bytes = layers * stride;
+        uint8_t* src = gm.backing.data() + cpu;
+        for (uint32_t l = 0; l < layers; ++l) {
+            const uint8_t block[16] = {0xfc,0xfd,0xff,0xff,0xff,0xff,0xff,0xff,
+                                       0u,static_cast<uint8_t>(7u * l),0u,0u,0u,0u,0xff,0xff};
+            for (uint32_t off = 0; off < stride; off += sizeof(block))
+                std::memcpy(src + l * stride + off, block, sizeof(block));
+        }
+        gm.gmmu.AddMap({base, cpu, bytes, 6u, 0u});
+        cache.SetFrame(7u);
+        cache.ResetStaging();
+        cache.SetParallelFor([](uint32_t count, void (*fn)(uint32_t, uint32_t, uint32_t, void*),
+                                void* data, void*) {
+            std::thread threads[4];
+            for (uint32_t i = 0; i < 4; ++i)
+                threads[i] = std::thread(fn, i * count / 4, (i + 1) * count / 4, i, data);
+            for (auto& thread : threads) thread.join();
+        }, nullptr);
+        struct Reader {
+            GuestMemFixture* gm;
+            std::atomic<uint32_t> reads{0};
+        } reader{&gm};
+        CHECK(runner.BeginUpload(), "BeginUpload(ASTC array) failed");
+        bool full = false;
+        const auto* tex = cache.UploadSparseArrayFromTic(
+            runner.cb, base, gm.backing.data(),
+            [](uint64_t va, uint64_t* span, void* u) {
+                return static_cast<Reader*>(u)->gm->gmmu.TranslateSpan(va, span);
+            }, &reader, 1024, 1024, layers, 0x44u, false, true, 4, 0, 0, 0, 0, 0, 0, &full, false,
+            [](uint64_t va, uint64_t* span, uint32_t wid, void* u) {
+                auto& r = *static_cast<Reader*>(u);
+                r.reads.fetch_add(1, std::memory_order_relaxed);
+                return r.gm->gmmu.TranslateSpanTS(va, span, wid);
+            });
+        cache.SetParallelFor(nullptr, nullptr);
+        CHECK(tex && !full && reader.reads.load() >= layers, "ASTC bypassed worker reads");
+        CHECK(TextureWorkspaceTest::StagedLayers(cache, src, bytes), "ASTC staging changed layer bytes");
+        cache.FlushAstcBatch(runner.cb);
+        cache.FlushStaging();
+        CHECK(runner.SubmitAndWait(), "SubmitAndWait(ASTC array) failed");
+    }
     runner.Shutdown();
     cache.Shutdown();
     ctx.Shutdown();

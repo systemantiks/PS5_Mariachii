@@ -88,6 +88,26 @@ constexpr bool Tier0Worthwhile(size_t largest_stage_words, uint32_t min_kib) {
     return largest_stage_words * sizeof(uint32_t) >= (static_cast<size_t>(min_kib) << 10);
 }
 
+// Leave room in the 64-job upgrade queue for the other compiler pool and
+// completions waiting to be published. Match EnqueueTier1Upgrade's DM floor.
+constexpr uint32_t FastComputeBudget(uint64_t free_bytes, uint64_t largest, uint32_t upgrades) {
+    if (free_bytes < (512ull << 20) || largest < (32ull << 20) || upgrades >= 32u) return 0u;
+    return std::min(8u, 32u - upgrades);
+}
+
+struct FirstBuildPolicy {
+    uint32_t mode, min_kib, compute_budget;
+
+    bool AllowFast(const shader::PipelineCache::PendingAcoJob& job) {
+        if (job.is_tier1_upgrade || job.oom_retries) return false;
+        if (mode == 1u) return Tier0Worthwhile(AcoLargestStageWords(job), min_kib);
+        if (mode != 2u || !compute_budget || job.kind != shader::PipelineCache::PendingAcoKind::Compute ||
+            !Tier0Worthwhile(job.cs_out.spirv.size(), min_kib ? min_kib : 128u)) return false;
+        --compute_budget;
+        return true;
+    }
+};
+
 inline void SortAcoJobs(std::vector<shader::PipelineCache::PendingAcoJob>& jobs) {
     OrderCompileBatch(jobs, [](const auto& a, const auto& b) { return AcoWorkWords(a) > AcoWorkWords(b); });
 }

@@ -58,6 +58,7 @@ struct alignas(64) HotConfig {
     // Tier-0 fast ACO (VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT -> nir_lower_vars_to_ssa +
     // single-pass radv_optimize_nir_cleanup + skip ACO opt/sched) -> Tier-1 background re-opt.
     // Cuts cold 145-292 KiB FS compile hitches 3-5x with zero omitted draws (pso_zero_omission=1).
+    // 0 = optimised only, 1 = all eligible stages, 2 = large cold compute only.
     uint32_t pso_tier0_fast = 0u;
 
     // W3 JIT
@@ -111,8 +112,9 @@ struct alignas(64) HotConfig {
 
     // With pso_tier0_fast=1, only builds whose largest stage carries at least this much SPIR-V start
     // at Tier 0. Smaller builds compile optimised once and reach the persistent cache directly.
-    // 0 = every cold build.
+    // 0 = every cold build in mode 1, a 128 KiB floor in mode 2.
     uint32_t pso_tier0_min_kib = 0u;
+    uint32_t tex_parallel_sparse_reads = 1u;
 };
 
 inline constexpr HotConfig kDefaultHotConfig{};
@@ -360,7 +362,7 @@ public:
                k == "dm_pressure_low_mib" || k == "dm_pressure_high_mib" ||
                k == "prefetch_max_units" || k == "rt_retire_grace_frames" ||
                k == "pso_async_promote_ms" || k == "pso_zero_omission" || k == "pso_early_compile" ||
-               k == "pso_tier0_fast" || k == "pso_tier0_min_kib" ||
+               k == "pso_tier0_fast" || k == "pso_tier0_min_kib" || k == "tex_parallel_sparse_reads" ||
                k == "jit_tier2_enable" || k == "jit_tier2_threshold" || k == "jit_compact_marks" ||
                k == "jit_leaf_inline" || k == "jit_vector_fast" ||
                k == "jit_reclaim_high_mib" || k == "jit_reclaim_low_mib" ||
@@ -496,7 +498,7 @@ public:
                 "\"tex_reap_pace\":%u,\"tex_warm_sources\":%u,\"dm_pressure_low_mib\":%u,\"dm_pressure_high_mib\":%u,"
                 "\"prefetch_max_units\":%u,\"rt_retire_grace_frames\":%u,"
                 "\"pso_async_promote_ms\":%u,\"pso_zero_omission\":%u,\"pso_early_compile\":%u,\"pso_tier0_fast\":%u,"
-                "\"pso_tier0_min_kib\":%u,"
+                "\"pso_tier0_min_kib\":%u,\"tex_parallel_sparse_reads\":%u,"
                 "\"jit_tier2_enable\":%u,\"jit_tier2_threshold\":%u,\"jit_compact_marks\":%u,\"jit_leaf_inline\":%u,\"jit_vector_fast\":%u,"
                 "\"jit_reclaim_high_mib\":%u,\"jit_reclaim_low_mib\":%u,"
                 "\"aff_guest_assist_cpu\":%u,\"aff_guest_mask\":\"0x%llx\",\"aff_display_mask\":\"0x%llx\","
@@ -535,7 +537,7 @@ public:
                 c.tex_reap_pace, c.tex_warm_sources, c.dm_pressure_low_mib, c.dm_pressure_high_mib,
                 c.prefetch_max_units, c.rt_retire_grace_frames,
                 c.pso_async_promote_ms, c.pso_zero_omission, c.pso_early_compile, c.pso_tier0_fast,
-                c.pso_tier0_min_kib,
+                c.pso_tier0_min_kib, c.tex_parallel_sparse_reads,
                 c.jit_tier2_enable, c.jit_tier2_threshold, c.jit_compact_marks, c.jit_leaf_inline, c.jit_vector_fast,
                 c.jit_reclaim_high_mib, c.jit_reclaim_low_mib,
                 c.aff_guest_assist_cpu, static_cast<unsigned long long>(c.aff_guest_mask),
@@ -687,7 +689,8 @@ private:
         if (k == "pso_async_promote_ms") return ParseU32(v, 0u, 200u, &c.pso_async_promote_ms, err, k.c_str());
         if (k == "pso_zero_omission") return ParseU32(v, 0u, 1u, &c.pso_zero_omission, err, k.c_str());
         if (k == "pso_early_compile") return ParseU32(v, 0u, 1u, &c.pso_early_compile, err, k.c_str());
-        if (k == "pso_tier0_fast") return ParseU32(v, 0u, 1u, &c.pso_tier0_fast, err, k.c_str());
+        if (k == "pso_tier0_fast") return ParseU32(v, 0u, 2u, &c.pso_tier0_fast, err, k.c_str());
+        if (k == "tex_parallel_sparse_reads") return ParseU32(v, 0u, 1u, &c.tex_parallel_sparse_reads, err, k.c_str());
         if (k == "pso_tier0_min_kib") return ParseU32(v, 0u, 4096u, &c.pso_tier0_min_kib, err, k.c_str());
 
         if (k == "jit_tier2_enable") return ParseU32(v, 0u, 1u, &c.jit_tier2_enable, err, k.c_str());

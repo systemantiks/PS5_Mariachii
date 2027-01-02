@@ -977,8 +977,8 @@ void ParallelRecorder::BeginPendingPipelineBuilds() {
 #ifndef MARIACHII_PUBLIC_BUILD
     if (MARIACHII_HOT_HAS_ACTIVE(hot::HotSlot::ShaderPolicy)) return;
 #endif
+    uint64_t free_dm = UINT64_MAX, largest = UINT64_MAX;
 #ifndef MARIACHII_HOST_BUILD
-    uint64_t free_dm = 0, largest = 0;
     if (!platform::MemoryAccount::QueryImageHeadroom(free_dm, &largest) ||
         free_dm < (384ull << 20) || largest < (16ull << 20)) return;
 #endif
@@ -988,14 +988,14 @@ void ParallelRecorder::BeginPendingPipelineBuilds() {
     if (bg_aco_outstanding_atomic_.load(std::memory_order_relaxed) >= limit) return;
     auto& jobs = pipe_cache_.EarlyAcoQueue();
     SortAcoJobs(jobs);
-    const bool use_tier0 = bg_aco_enabled_ && bg_aco_workers_running_ && (HOT_PARAM(pso_tier0_fast) != 0u);
-    const uint32_t tier0_min_kib = HOT_PARAM(pso_tier0_min_kib);
+    FirstBuildPolicy policy{HOT_PARAM(pso_tier0_fast), HOT_PARAM(pso_tier0_min_kib), 0u};
     size_t sent = 0;
     pthread_mutex_lock(&bg_aco_mtx_);
     if (!bg_aco_stop_) {
+        if (ctx_->has_pipeline_creation_cache_control && pipe_cache_.DriverCache())
+            policy.compute_budget = FastComputeBudget(free_dm, largest, bg_aco_tier1_outstanding_);
         while (sent < jobs.size() && bg_aco_outstanding_ < limit) {
-            jobs[sent].allow_tier0 =
-                use_tier0 && Tier0Worthwhile(AcoLargestStageWords(jobs[sent]), tier0_min_kib);
+            jobs[sent].allow_tier0 = policy.AllowFast(jobs[sent]);
             bg_aco_jobs_.push_back(std::move(jobs[sent++]));
             ++bg_aco_outstanding_;
         }
@@ -1218,46 +1218,71 @@ void ParallelRecorder::FinishRequiredBuilds() {
     // multi-megabyte HMMA compute shaders or 200 KB material shaders) immediately on Worker 0
     // so parallel CCX-1 workers finish smaller shaders concurrently without a tail stall.
     SortAcoJobs(jobs);
-    const bool use_tier0 = bg_aco_enabled_ && bg_aco_workers_running_ && (HOT_PARAM(pso_tier0_fast) != 0u);
-    const uint32_t tier0_min_kib = HOT_PARAM(pso_tier0_min_kib);
-    for (auto& j : jobs)
-        j.allow_tier0 = use_tier0 && Tier0Worthwhile(AcoLargestStageWords(j), tier0_min_kib);
     uint32_t max_w = kMaxWorkers;
+    uint64_t free_dm = UINT64_MAX, largest = UINT64_MAX;
 #ifndef MARIACHII_HOST_BUILD
-    uint64_t free_dm = 0, largest = 0;
     if (platform::MemoryAccount::QueryImageHeadroom(free_dm, &largest)) {
         max_w = ForegroundCompilerLimit(max_w, free_dm, largest);
     } else {
+        free_dm = 0u;
         max_w = 1u;
     }
 #endif
+    const bool can_upgrade = bg_aco_enabled_ && bg_aco_workers_running_;
+    FirstBuildPolicy policy{can_upgrade ? HOT_PARAM(pso_tier0_fast) : 0u, HOT_PARAM(pso_tier0_min_kib), 0u};
+    if (policy.mode == 2u && zero_omit && ctx_->has_pipeline_creation_cache_control && pipe_cache_.DriverCache()) {
+        pthread_mutex_lock(&bg_aco_mtx_);
+        policy.compute_budget = FastComputeBudget(free_dm, largest, bg_aco_tier1_outstanding_);
+        pthread_mutex_unlock(&bg_aco_mtx_);
+    }
+    for (auto& j : jobs) j.allow_tier0 = policy.AllowFast(j);
     if (early_active && max_w < kMaxWorkers)
         max_w = max_w > early_active ? max_w - early_active : 1u;
 
-    // Phase 1 (Decoupled GPL stage-library compilation): extract all unique uncached VS/FS/Mesh
-    // stage libraries sorted LPT-first and compile them concurrently across max_w workers so
-    // even a single cold {VS,FS} pipeline compiles both stages simultaneously and multi-pipeline
-    // bursts sharing a VS or FS never stall peer workers on gpl_inflight_* condvars.
+    std::vector<shader::CompiledPipeline> built(nj);
+    std::vector<uint8_t> ok_flags(nj, 0u);
+    std::vector<uint8_t> oom_flags(nj, 0u);
+    const auto compile = [&](uint32_t ji) {
+        bool toom = false;
+        const bool ok = pipe_cache_.CompilePendingAco(jobs[ji], &built[ji], &toom);
+        if (ok && !(built[ji].is_tier0 && can_upgrade)) jobs[ji].ReleaseCompiledInputs();
+        ok_flags[ji] = ok ? 1u : 0u;
+        oom_flags[ji] = toom ? 1u : 0u;
+    };
+
+    // Compute has no GPL dependencies. Let the largest eligible compute job
+    // share the stage-library pass, keeping at least one worker for graphics.
+    // Publish both passes together, in the original sorted order, even on OOM.
+    uint32_t first_link = 0u;
     if (max_w >= 2u) {
         std::vector<shader::PipelineCache::GplStageTask> stage_tasks;
         pipe_cache_.CollectUniqueGplStageTasks(jobs.data(), nj, &stage_tasks);
-        const uint32_t ns = static_cast<uint32_t>(stage_tasks.size());
+        if (!stage_tasks.empty() && jobs.front().kind == shader::PipelineCache::PendingAcoKind::Compute &&
+            !jobs.front().oom_retries && (jobs.front().allow_tier0 ||
+                Tier0Worthwhile(jobs.front().cs_out.spirv.size(), 128u)))
+            first_link = 1u;
+        const uint32_t ns = static_cast<uint32_t>(stage_tasks.size()) + first_link;
         if (ns >= 2u) {
             struct StageCtx {
                 const shader::PipelineCache* cache;
                 const shader::PipelineCache::PendingAcoJob* jobs;
                 const shader::PipelineCache::GplStageTask* tasks;
-                uint32_t count;
+                decltype(compile)& build;
+                uint32_t first_link, count;
                 std::atomic<uint32_t> next_task{0u};
-            } sctx{&pipe_cache_, jobs.data(), stage_tasks.data(), ns, {0u}};
+            } sctx{&pipe_cache_, jobs.data(), stage_tasks.data(), compile, first_link, ns, {0u}};
             RunParallelExact(
                 ns, max_w,
-                [](uint32_t /*begin*/, uint32_t /*end*/, uint32_t /*wid*/, void* u) {
+                [](uint32_t, uint32_t, uint32_t, void* u) {
                     auto* c = static_cast<StageCtx*>(u);
                     for (;;) {
                         const uint32_t ti = c->next_task.fetch_add(1u, std::memory_order_relaxed);
                         if (ti >= c->count) break;
-                        const auto& t = c->tasks[ti];
+                        if (ti < c->first_link) {
+                            c->build(ti);
+                            continue;
+                        }
+                        const auto& t = c->tasks[ti - c->first_link];
                         bool toom = false;
                         (void)c->cache->ExecuteGplStageTask(t, c->jobs[t.job_index], &toom);
                     }
@@ -1266,36 +1291,19 @@ void ParallelRecorder::FinishRequiredBuilds() {
         }
     }
 
-    std::vector<shader::CompiledPipeline> built(nj);
-    std::vector<uint8_t> ok_flags(nj, 0u);
-    std::vector<uint8_t> oom_flags(nj, 0u);
-
     struct AcoCtx {
-        const shader::PipelineCache* cache;
-        shader::PipelineCache::PendingAcoJob* jobs;
-        shader::CompiledPipeline* built;
-        uint8_t* ok_flags;
-        uint8_t* oom_flags;
+        decltype(compile)& build;
         uint32_t count;
-        bool bg_can_upgrade;
-        std::atomic<uint32_t> next_job{0u};
-    } actx{&pipe_cache_, jobs.data(), built.data(), ok_flags.data(), oom_flags.data(), nj,
-           bg_aco_workers_running_ && bg_aco_enabled_, {0u}};
-
+        std::atomic<uint32_t> next_job;
+    } actx{compile, nj, {first_link}};
     RunParallelExact(
-        nj, max_w,
-        [](uint32_t /*begin*/, uint32_t /*end*/, uint32_t /*wid*/, void* u) {
+        nj - first_link, max_w,
+        [](uint32_t, uint32_t, uint32_t, void* u) {
             auto* c = static_cast<AcoCtx*>(u);
             for (;;) {
                 const uint32_t ji = c->next_job.fetch_add(1u, std::memory_order_relaxed);
                 if (ji >= c->count) break;
-                bool toom = false;
-                const bool ok = c->cache->CompilePendingAco(c->jobs[ji], &c->built[ji], &toom);
-                if (ok && !(c->built[ji].is_tier0 && c->bg_can_upgrade)) {
-                    c->jobs[ji].ReleaseCompiledInputs();
-                }
-                c->ok_flags[ji] = ok ? 1u : 0u;
-                c->oom_flags[ji] = toom ? 1u : 0u;
+                c->build(ji);
             }
         },
         &actx);

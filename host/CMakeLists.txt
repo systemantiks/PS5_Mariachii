@@ -1299,6 +1299,7 @@ target_sources(mariachii-live-state-test PRIVATE "${MARIACHII_ROOT}/video/nx2_vd
 target_compile_definitions(mariachii-live-state-test PRIVATE MARIACHII_SOL_VIDEO_TEST=1)
 add_test(NAME mariachii_sol_video COMMAND mariachii-live-state-test --sol-video)
 set_tests_properties(mariachii_sol_video PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77)
+add_test(NAME mariachii_sparse_reads_and_compile COMMAND mariachii-host-tests --sparse-compile-test)
 
 # The validation layer can report an invalid operation even when Vulkan returns success.
 get_property(host_tests DIRECTORY PROPERTY TESTS)

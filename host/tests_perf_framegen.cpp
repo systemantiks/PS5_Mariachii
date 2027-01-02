@@ -3,6 +3,7 @@
 
 
 #include "tests_main_internal.h"
+#include "gpu/volume_upload.h"
 
 void TestPhase3MemoryInvariants() {
     std::printf("[Test] Phase 3 Direct Memory invariants (ShaderReserve, JitMemory, TextureCache)...\n");
@@ -463,6 +464,88 @@ void TestColdCacheInvariants() {
         }
     }
     std::printf("  PASS\n");
+}
+
+void TestSparseReadsAndCompilePolicy() {
+    // Each layer is either contiguous, split across unrelated pages with
+    // a hole, or served via scratch by a stand-in for the packed reader.
+    constexpr uint32_t base = 1u << 20, bytes = 65536u, count = 32u;
+    std::vector<uint8_t> memory(base + count * bytes), expected(count * bytes), actual(count * bytes);
+    std::vector<uint8_t> scratch(4 * (bytes + 64), 0xCD);
+    for (size_t i = base; i < memory.size(); ++i)
+        memory[i] = static_cast<uint8_t>((i * 37u) ^ (i >> 11) ^ (i >> 16));
+    std::atomic<bool> invalid{false};
+    const auto translate = [](uint64_t va, uint64_t* span, uint32_t wid, void* raw) -> uint64_t {
+        if (wid >= 4u) static_cast<std::atomic<bool>*>(raw)->store(true);
+        const uint32_t layer = (va - base) / bytes;
+        if (layer % 3u != 1u) {
+            *span = bytes;
+            return va;
+        }
+        *span = 4096u;
+        return (va & 0xF000u) == 0x3000u ? 0u : va ^ 0x8000u;
+    };
+    const auto saved = platform::GlobalGuestRangeReader().fn.load();
+    void* saved_ctx = platform::GlobalGuestRangeReader().ctx.load();
+    platform::RegisterGuestRangeReader(
+        [](const uint8_t* src, size_t n, uint8_t* dst, size_t cap, platform::GuestParallelForFn parallel,
+           void*, void* raw) -> const uint8_t* {
+            if (parallel || n > cap) static_cast<std::atomic<bool>*>(raw)->store(true);
+            if (n == bytes && (src[0] & 1u) == 0u) return src;
+            std::memcpy(dst, src, n);
+            return dst;
+        }, &invalid);
+    gpu::SparseMipBatch::Job jobs[count]{};
+    std::vector<uint8_t> linear(bytes);
+    for (uint32_t layer = 0; layer < count; ++layer) {
+        const uint32_t pos = layer * bytes;
+        for (uint32_t i = 0; i < bytes; ++i) {
+            const bool split = layer % 3u == 1u;
+            linear[i] = split && i / 4096u == 3u ? 0u : memory[base + pos + (split ? i ^ 0x8000u : i)];
+        }
+        gpu::DeswizzleBlockLinearAligned(expected.data() + pos, linear.data(), 64, 64, 16, 4, 0, layer & 1u);
+        jobs[layer] = {actual.data() + pos, nullptr, 64, 64, 16, 4, 0, bool(layer & 1u), base + pos, bytes};
+    }
+    gpu::SparseMipBatch batch{jobs, count, memory.data(), translate, &invalid, scratch.data(), bytes + 64u};
+    std::thread workers[4];
+    for (uint32_t i = 0; i < 4; ++i)
+        workers[i] = std::thread(gpu::SparseMipBatch::Run, i * 8u, i * 8u + 8u, i, &batch);
+    for (auto& worker : workers) worker.join();
+    platform::RegisterGuestRangeReader(saved, saved_ctx);
+    CHECK(!invalid.load() && expected == actual, "Sparse parallel reads must preserve all layer bytes");
+    for (uint32_t i = 0; i < 4; ++i) {
+        const auto guard = scratch.begin() + i * (bytes + 64) + bytes;
+        CHECK(std::all_of(guard, guard + 64, [](uint8_t v) { return v == 0xCD; }), "Worker scratch bounds");
+    }
+
+    using Kind = shader::PipelineCache::PendingAcoKind;
+    shader::PipelineCache::PendingAcoJob j{};
+    constexpr auto mib = 1ull << 20;
+    CHECK(!gpu::FastComputeBudget(511 * mib, 64 * mib, 0) &&
+          !gpu::FastComputeBudget(512 * mib, 31 * mib, 0) &&
+          !gpu::FastComputeBudget(512 * mib, 32 * mib, 32), "Memory or queue pressure disables fast compute");
+    gpu::FirstBuildPolicy policy{2u, 0u, gpu::FastComputeBudget(512 * mib, 32 * mib, 31)};
+    j.kind = Kind::Graphics;
+    j.gfx_pair.fs_spirv.resize(32768);
+    CHECK(!policy.AllowFast(j), "Compute mode preserves normal graphics compilation");
+    j.kind = Kind::Mesh;
+    j.mesh_bundle.mesh_cs_spirv.resize(32768);
+    CHECK(!policy.AllowFast(j), "Compute mode excludes mesh emulation");
+    j.kind = Kind::Compute;
+    j.cs_out.spirv.resize(32767);
+    CHECK(!policy.AllowFast(j), "Small compute compiles once");
+    j.cs_out.spirv.resize(32768);
+    j.oom_retries = 1u;
+    CHECK(!policy.AllowFast(j), "No second fast attempt after OOM");
+    j.oom_retries = 0u;
+    j.is_tier1_upgrade = true;
+    CHECK(!policy.AllowFast(j), "No recursive upgrade");
+    j.is_tier1_upgrade = false;
+    CHECK(policy.AllowFast(j) && !policy.AllowFast(j), "128 KiB boundary and remaining upgrade budget");
+    policy = {0u, 1u, 8u};
+    CHECK(!policy.AllowFast(j), "Disable switch");
+    policy = {1u, 0u, 0u};
+    CHECK(policy.AllowFast(j), "Explicit all-stage mode");
 }
 
 void TestWave4And5PerformanceInvariants() {

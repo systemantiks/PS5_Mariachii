@@ -543,7 +543,8 @@ public:
                                                   uint32_t min_mip_level, uint32_t tile_width_spacing,
                                                   uint32_t res_max_mip_level,
                                                   bool* out_staging_full = nullptr,
-                                                  bool maxwell_gob = false);
+                                                  bool maxwell_gob = false,
+                                                  TranslateSpanWorkerFn worker_span = nullptr);
     // Uploads or incrementally refreshes a native sparse 3D volume texture (VK_IMAGE_TYPE_3D with
     // sparseResidencyImage3D, chunked 2 MiB backing pools, shared 64 KiB zero tile, and dense fallback).
     const CachedTexture* UploadSparse3DFromTic(VkCommandBuffer cb, uint64_t gpu_va,
@@ -572,7 +573,8 @@ public:
     SparseVolumeStats GetSparseVolumeStats(const CachedTexture* tex = nullptr) const;
     void RefreshPendingSparseArrays(VkCommandBuffer (*get_cb)(void* cb_user), void* cb_user,
                                     const uint8_t* fastmem_base,
-                                    TranslateSpanFn translate_span, void* translate_user);
+                                    TranslateSpanFn translate_span, void* translate_user,
+                                    TranslateSpanWorkerFn worker_span = nullptr);
 
     // Returns a cached VkSampler matching full 8-word Tegra TSCEntry (wrap, filter, mipmap, LOD, aniso, compare, reduction, border).
     VkSampler GetOrCreateSampler(const uint32_t tsc[8], uint32_t min_lod_clamp = 0u);
@@ -757,7 +759,7 @@ private:
     };
     void RefreshSparseArray(VkCommandBuffer cb, int32_t sidx, const uint8_t* fastmem_base,
                             TranslateSpanFn translate_span, void* translate_user,
-                            bool* out_staging_full, bool required);
+                            bool* out_staging_full, bool required, TranslateSpanWorkerFn worker_span);
     void DestroySparseArrays();
     std::vector<SparseArrayState> sparse_arrays_;
 

@@ -3,6 +3,7 @@
 
 
 #include "replay_internal.h"
+#include "shader/spirv_builder.h"
 
 namespace mariachii::replay_detail {
 
@@ -803,11 +804,11 @@ int RunStage1SelfTest() {
 static void SetTier0Policy(uint32_t fast, uint32_t min_kib) {
     std::string err;
     (void)hot::GlobalHotConfig().StageTransaction(
-        {{"pso_tier0_fast", fast ? "1" : "0"}, {"pso_tier0_min_kib", std::to_string(min_kib)}}, &err);
+        {{"pso_tier0_fast", std::to_string(fast)}, {"pso_tier0_min_kib", std::to_string(min_kib)}}, &err);
     (void)hot::GlobalHotConfig().CommitAtFrameBoundary(0ull);
 }
 
-bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec) {
+bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec, bool cache_control) {
     // Regression guard: concurrent RunParallelExact vs TryRunParallelForExact never hijacks workers.
     {
         struct StressCtx {
@@ -886,12 +887,14 @@ bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec) {
     // Also exercises Strategy 3 Tier-0 fast ACO -> Tier-1 background upgrade + safe epoch retirement.
     constexpr uint32_t kEarlyLimit = 16u; // kMaxBgAcoThreads (4) * 4
     enum class Tier0 { Unchecked, None, Used };
-    const auto run_batch = [&](uint32_t n, uint64_t epoch, Tier0 expected) -> bool {
+    const auto run_batch = [&](uint32_t n, uint64_t epoch, Tier0 expected,
+                               bool mixed = false, bool early = true) -> bool {
         const uint64_t t0_start = tier0_count.load(std::memory_order_relaxed);
         std::vector<uint32_t> ids;
         for (uint32_t i = 0; i < n; ++i) {
             shader::Switch2GraphicsSpirvPair pair{};
             pair.ok = true;
+            pair.split_descriptor_sets = mixed;
             pair.frag_color_mask = 0xFu;
             pair.vs_spirv.assign(std::begin(gpu::kTestVertSpv), std::end(gpu::kTestVertSpv));
             pair.fs_spirv.assign(std::begin(gpu::kTestFragSpv), std::end(gpu::kTestFragSpv));
@@ -916,8 +919,27 @@ bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec) {
             ids.push_back(job.pipeline_id);
             cache.EnqueuePendingAco(std::move(job));
         }
-        rec.BeginPendingPipelineBuilds();
-        if (rec.BgAcoPendingCount() != std::min(n, kEarlyLimit)) return false;
+        if (mixed) {
+            // Place a cold compute module above the test floor and both graphics stages.
+            shader::SpirvBuilder b;
+            const uint32_t u32 = b.TypeInt(32, 0);
+            const uint32_t constants = HOT_PARAM(pso_tier0_fast) == 0u ? 8192u : 192u;
+            for (uint32_t i = 0; i < constants; ++i) b.ConstU32(u32, cold_salt + n * 256u + i);
+            const uint32_t ret = b.TypeVoid();
+            const uint32_t fn = b.BeginMain(ret, b.TypeFunction(ret));
+            b.SetEntryPoint(shader::SpirvBuilder::ExecGLCompute, fn, "main", {});
+            b.SetLocalSize(fn, 32, 1, 1);
+            b.EndMain();
+            shader::Switch2SpirvOutput cs{};
+            cs.ok = true;
+            cs.spirv = b.Finalize();
+            const uint32_t wg[3]{32, 1, 1};
+            const auto* meta = cache.ReflectAndEnqueueSwitch2Compute(0x50000ull + n * 0x100u, std::move(cs), wg);
+            if (!meta || meta->pipeline) return false;
+            ids.push_back(meta->pipeline_id);
+        }
+        if (early) rec.BeginPendingPipelineBuilds();
+        if (rec.BgAcoPendingCount() != (early ? std::min<uint32_t>(ids.size(), kEarlyLimit) : 0u)) return false;
         for (uint32_t id : ids) if (rec.FindPipelineById(id)->pipeline) return false;
         rec.FinalizePendingPipelines();
         if (rec.BgAcoPendingCount() || cache.HasPendingAco()) return false;
@@ -925,6 +947,10 @@ bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec) {
         // Every Tier-0 build finishes inside the join, so the count is settled here. Below the
         // floor a build is optimised from the start and has nothing left to upgrade.
         const bool used_tier0 = tier0_count.load(std::memory_order_relaxed) != t0_start;
+        if (mixed) {
+            for (uint32_t i = 0; i < n; ++i) if (rec.FindPipelineById(ids[i])->is_tier0) return false;
+            if (used_tier0 && tier0_count.load(std::memory_order_relaxed) != t0_start + 1u) return false;
+        }
         if (expected == Tier0::Used && !used_tier0) return false;
         if (expected == Tier0::None) {
             if (used_tier0) return false;
@@ -970,6 +996,17 @@ bool TestEarlyPipelineBuilds(gpu::ParallelRecorder& rec) {
     SetTier0Policy(1u, 1u);
     if (!run_batch(3u, 1103ull, Tier0::Used)) {
         std::fprintf(stderr, "vk-self-test FAIL: build at pso_tier0_min_kib did not start at Tier 0\n");
+        return false;
+    }
+    SetTier0Policy(2u, 1u);
+    const auto expected = cache_control && cache.DriverCache() ? Tier0::Used : Tier0::None;
+    if (!run_batch(4u, 1104ull, expected, true, false) || !run_batch(5u, 1105ull, expected, true, true)) {
+        std::fprintf(stderr, "vk-self-test FAIL: mixed compute and graphics publication or upgrade\n");
+        return false;
+    }
+    SetTier0Policy(0u, 0u);
+    if (!run_batch(6u, 1106ull, Tier0::None, true, false)) {
+        std::fprintf(stderr, "vk-self-test FAIL: optimised compute and graphics join\n");
         return false;
     }
     return true;

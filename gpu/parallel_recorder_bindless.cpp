@@ -802,7 +802,8 @@ void ParallelRecorder::SyncBindlessTicTscHeap(
                         ct = tex_cache_.UploadSparseArrayFromTic(
                             cb, tex_gva, fastmem_base, translate_span, user,
                             width, height, depth, tic_fmt, srgb, block_linear, bh_gobs, swizzle_bits,
-                            comp_type, max_mip, min_mip, tws, res_max_mip, &staging_full, maxwell_gob);
+                            comp_type, max_mip, min_mip, tws, res_max_mip, &staging_full, maxwell_gob,
+                            cur_frame_translate_span_ts_);
                         if (staging_full && flush_cb) {
                             flush_cb(cb_user);
                             cb = ensure_cb(cb_user);
@@ -810,7 +811,8 @@ void ParallelRecorder::SyncBindlessTicTscHeap(
                                 ct = tex_cache_.UploadSparseArrayFromTic(
                                     cb, tex_gva, fastmem_base, translate_span, user,
                                     width, height, depth, tic_fmt, srgb, block_linear, bh_gobs, swizzle_bits,
-                                    comp_type, max_mip, min_mip, tws, res_max_mip, &staging_full, maxwell_gob);
+                                    comp_type, max_mip, min_mip, tws, res_max_mip, &staging_full, maxwell_gob,
+                                    cur_frame_translate_span_ts_);
                             }
                         }
                         if (was_new && ct != nullptr && bounded_fallback) ++spec_uploads;

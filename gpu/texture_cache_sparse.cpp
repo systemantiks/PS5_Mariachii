@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "gpu/texture_cache.h"
+#include "gpu/recorder_contracts.h"
+#include "platform/hot_config.h"
 #include "gpu/texture_format_internal.h"
 #include "gpu/tegra_swizzle.h"
 #include "platform/ps5/log.h"
@@ -95,52 +97,11 @@ bool ProbeGuestSparseMapped(uint64_t base_va, uint32_t bytes,
     }
     return false;
 }
-
-const uint8_t* ReadGuestSparseMip(uint64_t base_va, uint32_t bytes, uint8_t* dst,
-                                  const uint8_t* fastmem_base,
-                                  TextureCache::TranslateSpanFn translate_span, void* user,
-                                  platform::GuestParallelForFn pfor = nullptr, void* pctx = nullptr,
-                                  uint8_t fill_byte = 0u, bool hint_cold = false) {
-    if (!translate_span || !fastmem_base || !dst || bytes == 0u) return nullptr;
-    uint64_t first_contig = 0;
-    const uint64_t first_cpu = translate_span(base_va, &first_contig, user);
-    if (first_cpu >= 0x100000ull && first_cpu < 0x4000000000ull && first_contig >= bytes) {
-        const uint8_t* rp = platform::ReadGuestRangeNoUnpack(fastmem_base + first_cpu, bytes, dst, bytes, pfor, pctx);
-        if (hint_cold && bytes >= 64u * 1024u) {
-            platform::HintGuestRangeCold(fastmem_base + first_cpu, bytes);
-        }
-        return rp ? rp : dst;
-    }
-    uint32_t off = 0u;
-    while (off < bytes) {
-        uint64_t contig = 0;
-        const uint64_t cpu = (off == 0u) ? (contig = first_contig, first_cpu)
-                                         : translate_span(base_va + off, &contig, user);
-        const uint32_t rem = bytes - off;
-        if (cpu >= 0x100000ull && cpu < 0x4000000000ull && contig > 0u) {
-            const uint32_t take = (contig < rem) ? static_cast<uint32_t>(contig) : rem;
-            const uint8_t* rp = platform::ReadGuestRangeNoUnpack(
-                fastmem_base + cpu, take, dst + off, take, (take >= 1024u * 1024u) ? pfor : nullptr, pctx);
-            if (rp != dst + off) std::memcpy(dst + off, rp, take);
-            if (hint_cold && take >= 64u * 1024u) {
-                platform::HintGuestRangeCold(fastmem_base + cpu, take);
-            }
-            off += take;
-        } else {
-            uint32_t step = 4096u - static_cast<uint32_t>((base_va + off) & 4095u);
-            if (step == 0u) step = 4096u;
-            if (step > rem) step = rem;
-            std::memset(dst + off, fill_byte, step);
-            off += step;
-        }
-    }
-    return dst;
-}
 } // namespace
 
 void TextureCache::RefreshSparseArray(VkCommandBuffer cb, int32_t sidx, const uint8_t* fastmem_base,
                                       TranslateSpanFn translate_span, void* translate_user,
-                                      bool* out_staging_full, bool required) {
+                                      bool* out_staging_full, bool required, TranslateSpanWorkerFn worker_span) {
     if (out_staging_full) *out_staging_full = false;
     if (!ctx_ || !ctx_->device || cb == VK_NULL_HANDLE || !fastmem_base || !translate_span) return;
     if (sidx < 0 || static_cast<size_t>(sidx) >= sparse_arrays_.size()) return;
@@ -165,6 +126,7 @@ void TextureCache::RefreshSparseArray(VkCommandBuffer cb, int32_t sidx, const ui
     }
     const size_t per_layer_adesc = sa.use_gpu_astc ? (static_cast<size_t>(sa.host_mips) * astc_dset_stride_) : 0u;
 
+    const uint64_t begin_ns = platform::NowNs();
     // 0. Reclaim any previously bound sparse layers that the guest subsequently unmapped (nx2:gpu 216 mh=0 / 213)
     //    so terrain layer turnover returns unused physical tiles before the next allocation.
     if (sa.use_sparse_vk && sa.zero_mem != VK_NULL_HANDLE && !sa.layer_bound.empty()) {
@@ -435,6 +397,7 @@ void TextureCache::RefreshSparseArray(VkCommandBuffer cb, int32_t sidx, const ui
                                  staging_.Allocate(total_batch_stage, 16, &batch_cpu, &batch_va);
     size_t batch_cursor = 0u;
 
+    const uint64_t stage_ns = platform::NowNs();
     struct SparseDeswizzleWork {
         uint8_t* dst;
         const uint8_t* src;
@@ -479,14 +442,21 @@ void TextureCache::RefreshSparseArray(VkCommandBuffer cb, int32_t sidx, const ui
                                  0, 0, nullptr, 0, nullptr, run_cnt, to_dst);
     }
 
-    struct LayerMipJob {
-        uint8_t* dst;
-        const uint8_t* src;
-        uint32_t bw, bh, bpb, bh_gobs, gobs_x;
-        bool maxwell;
-    };
     const bool batch_par_deswizzle = (pfor_fn_ != nullptr && todo_cnt >= 8u && !sa.is_depth);
-    std::vector<LayerMipJob> par_jobs;
+    // Only the owner touches the staging allocator, descriptors and Vulkan.
+    // Keep the serial gather if we lack a worker TLB or bounded private scratch.
+    size_t read_stride = 0u;
+    // ASTC batches only record commands here. As with direct pointers, join
+    // every source read before the owner can flush staging and submit them.
+    if (batch_par_deswizzle && worker_span && has_batch_stage &&
+        total_batch_stage >= (8u << 20) && todo_cnt * sa.host_mips >= 16u && HOT_PARAM(tex_parallel_sparse_reads)) {
+        const size_t largest = *std::max_element(sa.mip_src_bytes, sa.mip_src_bytes + sa.host_mips);
+        const size_t stride = (largest + 63u) & ~size_t{63};
+        if (stride && stride <= kMaxScratchBytes / recorder::kMaxWorkers &&
+            EnsureScratchLinear(stride * recorder::kMaxWorkers)) read_stride = stride;
+    }
+    const auto span = [&](uint64_t va, uint64_t* n) { return translate_span(va, n, translate_user); };
+    std::vector<SparseMipBatch::Job> par_jobs;
     if (batch_par_deswizzle) par_jobs.reserve(static_cast<size_t>(todo_cnt) * sa.host_mips);
     std::vector<VkBufferImageCopy> copy_regions;
     if (!sa.use_gpu_astc && todo_cnt > 0u) {
@@ -509,7 +479,7 @@ void TextureCache::RefreshSparseArray(VkCommandBuffer cb, int32_t sidx, const ui
             const uint32_t mbh = sa.mip_bh[m];
             const size_t m_slice = static_cast<size_t>(mbw) * mbh * sa.bpb;
             const size_t m_aligned = (m_slice + 15u) & ~size_t{15};
-            if (!EnsureScratchAstc(sa.mip_src_bytes[m])) continue;
+            if (!read_stride && !EnsureScratchAstc(sa.mip_src_bytes[m])) continue;
 
             uint8_t* mip_dst = nullptr;
             uint64_t stage_va = 0ull;
@@ -528,14 +498,13 @@ void TextureCache::RefreshSparseArray(VkCommandBuffer cb, int32_t sidx, const ui
                 mip_dst = static_cast<uint8_t*>(mcpu);
             }
 
-            const uint8_t* src_mip = ReadGuestSparseMip(
-                layer_base + sa.mip_src_off[m], sa.mip_src_bytes[m],
-                scratch_astc_, fastmem_base, translate_span, translate_user,
+            const uint64_t src_va = layer_base + sa.mip_src_off[m];
+            const uint8_t* src_mip = read_stride ? nullptr : ReadGuestSparseMip(
+                src_va, sa.mip_src_bytes[m], scratch_astc_, fastmem_base, span,
                 pfor_fn_, pfor_ctx_, sa.is_depth ? 0xFFu : 0x00u, /*hint_cold=*/!sa.is_depth);
-            if (!src_mip) src_mip = scratch_astc_;
             if (batch_par_deswizzle && src_mip != scratch_astc_) {
-                par_jobs.push_back({mip_dst, src_mip, mbw, mbh, sa.bpb,
-                                    sa.mip_bh_gobs[m], sa.mip_gobs_x[m], sa.maxwell_gob});
+                par_jobs.push_back({mip_dst, src_mip, mbw, mbh, sa.bpb, sa.mip_bh_gobs[m],
+                                    sa.mip_gobs_x[m], sa.maxwell_gob, src_va, sa.mip_src_bytes[m]});
             } else {
                 const uint32_t tile_cnt = BlockLinearTileCount(mbw, mbh, sa.bpb, sa.mip_bh_gobs[m]);
                 if (pfor_fn_ != nullptr && m_slice >= 128u * 1024u && tile_cnt >= 16u) {
@@ -588,14 +557,9 @@ void TextureCache::RefreshSparseArray(VkCommandBuffer cb, int32_t sidx, const ui
     }
 
     if (!par_jobs.empty()) {
-        const auto run_layer_jobs = [](uint32_t begin, uint32_t end, uint32_t, void* u) {
-            const auto* jobs = static_cast<const LayerMipJob*>(u);
-            for (uint32_t ji = begin; ji < end; ++ji) {
-                const auto& j = jobs[ji];
-                DeswizzleBlockLinearAligned(j.dst, j.src, j.bw, j.bh, j.bpb, j.bh_gobs, j.gobs_x, j.maxwell);
-            }
-        };
-        pfor_fn_(static_cast<uint32_t>(par_jobs.size()), run_layer_jobs, par_jobs.data(), pfor_ctx_);
+        SparseMipBatch batch{par_jobs.data(), static_cast<uint32_t>(par_jobs.size()), fastmem_base, worker_span,
+                             translate_user, read_stride ? scratch_linear_ : nullptr, read_stride};
+        pfor_fn_(batch.count, SparseMipBatch::Run, &batch, pfor_ctx_);
     }
     if (!copy_regions.empty()) {
         ctx_->CmdCopyBufferToImage(cb, staging_.Handle(), sa.image,
@@ -626,15 +590,17 @@ void TextureCache::RefreshSparseArray(VkCommandBuffer cb, int32_t sidx, const ui
     if (uploaded > 0u) {
         uint32_t total_bound = 0u;
         for (uint8_t b : sa.layer_bound) total_bound += (b != 0u) ? 1u : 0u;
-        platform::Log("tex_cache: sparse 0x%llx uploaded +%u layers (%u/%u bound, %llu MiB, more=%u)",
+        platform::Log("tex_cache: sparse 0x%llx uploaded +%u layers (%u/%u bound, %llu MiB, more=%u) parallel_reads=%u bind=%.2f ms stage=%.2f ms",
                       static_cast<unsigned long long>(sa.gpu_va), uploaded, total_bound, sa.eff_layers,
-                      static_cast<unsigned long long>(sa.bound_bytes >> 20), more_remaining ? 1u : 0u);
+                      static_cast<unsigned long long>(sa.bound_bytes >> 20), more_remaining ? 1u : 0u,
+                      read_stride ? 1u : 0u, (stage_ns - begin_ns) * 1e-6, (platform::NowNs() - stage_ns) * 1e-6);
     }
 }
 
 void TextureCache::RefreshPendingSparseArrays(VkCommandBuffer (*get_cb)(void* cb_user), void* cb_user,
                                               const uint8_t* fastmem_base,
-                                              TranslateSpanFn translate_span, void* translate_user) {
+                                              TranslateSpanFn translate_span, void* translate_user,
+                                              TranslateSpanWorkerFn worker_span) {
     if (!get_cb || !fastmem_base || !translate_span ||
         (sparse_arrays_.empty() && sparse_volumes_.empty())) return;
     bool still_pending = false;
@@ -664,7 +630,7 @@ void TextureCache::RefreshPendingSparseArrays(VkCommandBuffer (*get_cb)(void* cb
         }
         VkCommandBuffer cb = get_cb(cb_user);
         bool staging_full = false;
-        RefreshSparseArray(cb, static_cast<int32_t>(i), fastmem_base, translate_span, translate_user, &staging_full, false);
+        RefreshSparseArray(cb, static_cast<int32_t>(i), fastmem_base, translate_span, translate_user, &staging_full, false, worker_span);
         if (sa.needs_refresh) still_pending = true;
         if (staging_full) {
             still_pending = true;
@@ -709,7 +675,7 @@ const CachedTexture* TextureCache::UploadSparseArrayFromTic(VkCommandBuffer cb, 
                                                             uint32_t min_mip_level, uint32_t tile_width_spacing,
                                                             uint32_t res_max_mip_level,
                                                             bool* out_staging_full,
-                                                            bool maxwell_gob) {
+                                                            bool maxwell_gob, TranslateSpanWorkerFn worker_span) {
     if (out_staging_full) *out_staging_full = false;
     if (!ctx_ || !ctx_->device || !fastmem_base || !translate_span || !block_linear) return nullptr;
     if (width == 0 || height == 0 || depth < 2u || depth > 2048u) return nullptr;
@@ -729,7 +695,7 @@ const CachedTexture* TextureCache::UploadSparseArrayFromTic(VkCommandBuffer cb, 
         size_t before;
         do {
             before = staging_.UsedBytes();
-            RefreshSparseArray(cb, index, fastmem_base, translate_span, translate_user, out_staging_full, true);
+            RefreshSparseArray(cb, index, fastmem_base, translate_span, translate_user, out_staging_full, true, worker_span);
         } while (sparse_arrays_[index].needs_refresh && staging_.UsedBytes() > before &&
                  (!out_staging_full || !*out_staging_full));
     };

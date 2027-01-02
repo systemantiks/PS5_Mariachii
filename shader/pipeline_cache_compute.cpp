@@ -1482,6 +1482,8 @@ void PipelineCache::CommitPendingAco(PendingAcoJob&& job, CompiledPipeline&& bui
             if (built.task_cs_pipeline != VK_NULL_HANDLE) dst.task_cs_pipeline = built.task_cs_pipeline;
         }
         GlobalPsoTelemetry().tier1_upgrade_n.fetch_add(1u, std::memory_order_relaxed);
+        if (job.kind == PendingAcoKind::Compute)
+            platform::Log("pipe_cache: compute upgrade id=%u aco=%.2f ms", job.pipeline_id, built.radv_aco_us / 1000.0);
         return;
     }
     if (dst.pipeline != VK_NULL_HANDLE) {
@@ -1522,10 +1524,10 @@ void PipelineCache::CommitPendingAco(PendingAcoJob&& job, CompiledPipeline&& bui
     const uint32_t pid = job.pipeline_id;
     const double aco_us = dst.radv_aco_us;
     if (job.kind == PendingAcoKind::Compute) {
-        platform::Log("pipe_cache: RADV ACO COMPUTE PASS id=%u cs=0x%llx wg=(%u,%u,%u) | cs=%zuB bindings=%zu dsize=%zuB aco=%.2f ms",
+        platform::Log("pipe_cache: RADV ACO COMPUTE PASS id=%u cs=0x%llx wg=(%u,%u,%u) | cs=%zuB bindings=%zu dsize=%zuB aco=%.2f ms tier0=%u",
                       pid, static_cast<unsigned long long>(job.vs_gpu_va),
                       job.workgroup[0], job.workgroup[1], job.workgroup[2],
-                      dst.vs_spirv_bytes, dst.bindings.size(), dst.desc_set_size, aco_us / 1000.0);
+                      dst.vs_spirv_bytes, dst.bindings.size(), dst.desc_set_size, aco_us / 1000.0, dst.is_tier0 ? 1u : 0u);
     } else if (job.kind == PendingAcoKind::Mesh) {
         platform::Log("pipe_cache: RADV ACO MESH-EMUL%s PASS id=%u task=0x%llx mesh=0x%llx fs=0x%llx | blk=%uW prims=%u*%u bindings=%zu dsize=%zuB aco=%.2f ms",
                       job.async_tag ? "(ASYNC)" : "", pid,

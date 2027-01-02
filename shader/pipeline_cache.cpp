@@ -433,6 +433,7 @@ VkResult PipelineCache::CreateComputePipelineTiered(const VkComputePipelineCreat
             GlobalPsoTelemetry().warm_probe_hits.fetch_add(1u, std::memory_order_relaxed);
             return VK_SUCCESS;
         }
+        if (pr != VK_PIPELINE_COMPILE_REQUIRED) return pr;
     }
     VkComputePipelineCreateInfo t0_ci = base_ci;
     t0_ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
@@ -440,6 +441,9 @@ VkResult PipelineCache::CreateComputePipelineTiered(const VkComputePipelineCreat
     if (vr == VK_SUCCESS && *out_pipe != VK_NULL_HANDLE) {
         if (out_used_tier0) *out_used_tier0 = true;
         GlobalPsoTelemetry().tier0_aco_n.fetch_add(1u, std::memory_order_relaxed);
+    } else if (!TransientAllocationFailure(vr) && vr != VK_ERROR_DEVICE_LOST) {
+        // A pipeline rejected with optimisation disabled may still compile normally.
+        return ctx_->CreateComputePipelines(ctx_->device, vk_pipe_cache_, 1, &base_ci, nullptr, out_pipe);
     }
     return vr;
 }

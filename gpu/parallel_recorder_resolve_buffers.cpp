@@ -972,7 +972,7 @@ void ParallelRecorder::ResolveDrawBuffers(ResolveFrameState& frame) {
                 (*sc->ensure)();
                 return sc->cb;
             },
-            &sctx, fastmem_base, translate_span, user);
+            &sctx, fastmem_base, translate_span, user, cur_frame_translate_span_ts_);
     }
 
     // Mark GPU-written SSBOs touched by GPU-timeline DMA/Clear/InlineBufferWrite so Drain delivers

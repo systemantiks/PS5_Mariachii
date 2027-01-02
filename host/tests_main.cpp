@@ -1704,6 +1704,10 @@ static void TestOverlayPriorityBdaBaseMatchesFullMerge() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--sparse-compile-test") == 0) {
+        TestSparseReadsAndCompilePolicy();
+        return g_failures ? 1 : 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--framegen-vk-self-test") == 0)
         return replay::RunFrameGenVkSelfTest(false);
     TestCompilerContract();

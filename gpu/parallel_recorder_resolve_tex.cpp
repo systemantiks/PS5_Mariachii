@@ -1356,7 +1356,8 @@ void ParallelRecorder::ResolveSerialBindings(ResolveFrameState& frame) {
                         up = tex_cache_.UploadSparseArrayFromTic(
                             upload_cb_, tex_gva, fastmem_base, translate_span, user,
                             width, height, depth, tic_fmt, srgb, block_linear, bh_gobs, swizzle_bits,
-                            comp_type, max_mip, min_mip, tws, res_max_mip, &staging_full, maxwell_gob);
+                            comp_type, max_mip, min_mip, tws, res_max_mip, &staging_full, maxwell_gob,
+                            cur_frame_translate_span_ts_);
                         if (!staging_full || !cb_open) break;
                         if (retried && tex_cache_.GetFrameUploadStats().uploads == before) {
                             platform::Log("tex_cache: array layer exceeds staging capacity");

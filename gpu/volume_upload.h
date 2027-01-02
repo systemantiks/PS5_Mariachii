@@ -8,6 +8,7 @@
 #include "platform/ps5/log.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 namespace mariachii::gpu {
@@ -17,6 +18,74 @@ struct TextureMapping {
     uint64_t (*translate)(uint64_t, uint64_t*, void*) = nullptr;
     void* user = nullptr;
     CaptureReads* capture = nullptr;
+};
+
+// Sparse 2D arrays may have holes at 4 KiB boundaries. Keep the direct
+// pointer for a resident mip and gather only fragmented or packed sources.
+template<class Translate>
+inline const uint8_t* ReadGuestSparseMip(uint64_t base, uint32_t bytes, uint8_t* scratch,
+                                         const uint8_t* fastmem, Translate translate,
+                                         platform::GuestParallelForFn parallel, void* context,
+                                         uint8_t fill, bool hint_cold) {
+    uint32_t off = 0u;
+    while (off < bytes) {
+        uint64_t span = 0u;
+        const uint64_t cpu = translate(base + off, &span);
+        const uint32_t left = bytes - off;
+        if (cpu < 0x100000ull || cpu >= (1ull << 38) || !span) {
+            const uint32_t step = std::min(left, 4096u - static_cast<uint32_t>((base + off) & 4095u));
+            std::memset(scratch + off, fill, step);
+            off += step;
+            continue;
+        }
+        const uint32_t take = static_cast<uint32_t>(std::min<uint64_t>({left, span, (1ull << 38) - cpu}));
+        const auto* src = platform::ReadGuestRangeNoUnpack(fastmem + cpu, take, scratch + off, take,
+            (take == bytes || take >= 1024u * 1024u) ? parallel : nullptr, context);
+        if (hint_cold && take >= 64u * 1024u) platform::HintGuestRangeCold(fastmem + cpu, take);
+        if (take == bytes) return src ? src : scratch;
+        if (src && src != scratch + off) std::memcpy(scratch + off, src, take);
+        off += take;
+    }
+    return scratch;
+}
+
+struct SparseMipBatch {
+    struct Job {
+        uint8_t* dst;
+        const uint8_t* src;
+        uint32_t bw, bh, bpb, bh_gobs, gobs_x;
+        bool maxwell;
+        uint64_t gpu_va = 0;
+        uint32_t bytes = 0;
+    };
+    const Job* jobs;
+    uint32_t count;
+    const uint8_t* fastmem;
+    uint64_t (*translate)(uint64_t, uint64_t*, uint32_t, void*);
+    void* user;
+    uint8_t* scratch;
+    size_t stride;
+    std::atomic<uint32_t> next{0u};
+
+    static void Run(uint32_t begin, uint32_t end, uint32_t wid, void* raw) {
+        auto& b = *static_cast<SparseMipBatch*>(raw);
+        // Packed layers can cost much more than adjacent resident layers.
+        // Distribute those jobs dynamically. Direct reads keep static slices.
+        for (uint32_t i = begin; ; ++i) {
+            const uint32_t index = b.scratch ? b.next.fetch_add(1u, std::memory_order_relaxed) : i;
+            if (index >= (b.scratch ? b.count : end)) break;
+            const auto& j = b.jobs[index];
+            const uint8_t* src = j.src;
+            if (!src) {
+                const auto span = [&](uint64_t va, uint64_t* n) { return b.translate(va, n, wid, b.user); };
+                // Never re-enter the recorder pool from a worker. Each mip
+                // consumes its own worker's scratch before taking another job.
+                src = ReadGuestSparseMip(j.gpu_va, j.bytes, b.scratch + wid * b.stride,
+                                         b.fastmem, span, nullptr, nullptr, 0u, true);
+            }
+            DeswizzleBlockLinearAligned(j.dst, src, j.bw, j.bh, j.bpb, j.bh_gobs, j.gobs_x, j.maxwell);
+        }
+    }
 };
 
 // Read one bounded window before allowing the workers to untile it. A GPU
