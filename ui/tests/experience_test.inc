@@ -235,7 +235,6 @@ void TestExperience(Surface& surface, ui::UiRenderer& renderer) {
     for (int i = 0; i < 4; ++i) {
         TitleEntry g;
         g.id_key = "garden-" + std::to_string(i);
-        g.exefs_dir = cfg.data_root + "/" + g.id_key;
         g.program_id = 100 + i;
         g.SetTitle(names[i]);
         g.ready_to_launch = true;
@@ -384,48 +383,13 @@ void TestExperience(Surface& surface, ui::UiRenderer& renderer) {
     Require(cfg.Theme() == 2, "confirm theme");
     press({2});
     shot(Page::Options, "details");
-#ifndef MARIACHII_PUBLIC_BUILD
     press({12});
-    shot(Page::Options, "shader_action");
-    const auto test = key(0);
-    Require(test == MenuAction::CompileAndPlay && menu.StartLaunch(now, test) &&
-            menu.CompileShadersOnce() && !cfg.prepare_launch_shaders, "manual shader test works with auto off");
-    press({1});
-    Require(!menu.Launching() && !menu.CompileShadersOnce(), "cancel discards a manual shader test");
-    Require(key(0) == MenuAction::Play && menu.StartLaunch(now) && !menu.CompileShadersOnce(),
-            "a later normal launch cannot inherit the test");
-    press({1, 2, 12});
-    const auto game = menu.Selected()->exefs_dir;
-    shader::LaunchShaderProgress empty{};
-    const auto& zero = RecordShaderLaunch(game, empty, 500'000, true);
-    Require(zero.heading == "No shader pairs found" && !LastShaderLaunch("unrelated"),
-            "empty shader report is distinct from a cache hit");
-    shader::LaunchShaderProgress warm{};
-    warm.cached = 9;
-    RecordShaderLaunch("unrelated", warm, 32'000'000, false);
-    shader::LaunchShaderProgress sample{};
-    sample.compiled = 48;
-    sample.recompiled = 37;
-    sample.skipped = 2;
-    sample.bytes = 48u << 20;
-    sample.compile_ns = 526'700'000;
-    const auto& report = RecordShaderLaunch(game, sample, 833'100'000, true);
-    const auto* other_report = LastShaderLaunch("unrelated");
-    Require(report.counts.find("11 new") != std::string::npos &&
-            report.counts.find("37 recompiled") != std::string::npos &&
-            report.timing.find("833.1 ms") != std::string::npos &&
-            report.timing.find("526.7 ms") != std::string::npos &&
-            other_report && other_report->counts.find("9 cache hits") != std::string::npos,
-            "retain distinct per-game counts and measured time");
-    shot(Page::Options, "shader_recent");
-    renderer.BeginBuild();
-    const auto& selected = *menu.Selected();
-    DrawLaunchPlate(renderer, cfg.dark, selected.cover_tex_id, -1, -1, selected.title.c_str(),
-                    selected.monogram, selected.accent_a, selected.accent_b);
-    DrawShaderReport(renderer, cfg.dark, report, 10);
-    surface.Draw(renderer, "shader_report");
+    Require(key(0) == MenuAction::Refresh, "up from Play wraps to Refresh Library");
     press({13});
-#endif
+    Require(key(0) == MenuAction::Play && menu.StartLaunch(now), "details starts a normal launch");
+    press({1});
+    Require(!menu.Launching(), "Circle still cancels the launch transition");
+    press({2});
     press({7});
     shot(Page::Options, "details_more");
 
@@ -539,13 +503,6 @@ void TestExperience(Surface& surface, ui::UiRenderer& renderer) {
     press({1, 1, 12, 0, 12, 12, 0});
     Require(cfg.offline && fs::exists(cfg.data_root + "/offline.mode"), "offline preference persists");
     shot(Page::Display, "offline");
-#ifndef MARIACHII_PUBLIC_BUILD
-    press({12, 0});
-    Require(cfg.prepare_launch_shaders && cfg.offline, "launch compilation is independent of offline mode");
-    shot(Page::Display, "prepare_shaders");
-    press({14, 13});
-    Require(!cfg.prepare_launch_shaders, "launch compilation can be switched off");
-#endif
     press({1, 1, 9, 12, 12, 12, 0, 0, 13, 0, 13, 0});
     Require(cfg.high_contrast && cfg.large_text && cfg.clear_hints, "accessibility features");
     shot(Page::Access, "accessibility");

@@ -257,13 +257,7 @@ void Menu::Back() {
 
 int Menu::RowCount() const {
     switch (page_) {
-        case Page::Options:
-            if (!Selected() || !Selected()->ready_to_launch) return 6;
-#ifndef MARIACHII_PUBLIC_BUILD
-            return kCompileRow + 1;
-#else
-            return 7;
-#endif
+        case Page::Options: return Selected() && Selected()->ready_to_launch ? 7 : 6;
         case Page::Settings: return 12;
         case Page::Access: return 3;
         case Page::Themes: return MariachiiConfig::kThemes;
@@ -336,9 +330,6 @@ void Menu::ChangeOption(int step) {
             toggle(row_ == 4 ? cfg_.download_events : cfg_.download_artwork);
             if (row_ == 5 && cfg_.download_artwork) artwork_paused_ = false;
         }
-#ifndef MARIACHII_PUBLIC_BUILD
-        if (row_ == 6) toggle(cfg_.prepare_launch_shaders);
-#endif
         if (row_ == kOfflineRow && MariachiiConfig::OfflineModeAllowed()) {
             if (Players::SetOffline(cfg_, !cfg_.offline))
                 sound_ = cfg_.offline ? MenuSound::Enable : MenuSound::Disable;
@@ -979,12 +970,11 @@ void Menu::ResolveDiaryPage() {
     }
 }
 
-bool Menu::StartLaunch(float now, MenuAction action) {
+bool Menu::StartLaunch(float now) {
     if (cfg_.NeedsDownloadNotice() || Busy() || !Selected() || !Selected()->ready_to_launch ||
         page_ != Page::Browse) return false;
     events_.Stop();
     launching_ = true;
-    compile_shaders_once_ = action == MenuAction::CompileAndPlay;
     motion_.launch = now;
     motion_.intro = -100;
     toast_until_ = 0;

@@ -28,8 +28,7 @@ struct MenuInput {
     int Y() const { return !!(directions & PadMap::masks[13]) - !!(directions & PadMap::masks[12]); }
 };
 
-enum class MenuAction { None, Play, Refresh, PlayerChanged, RetryArt, ClearArtwork, ArtCleared, ArtClearFailed,
-                        CompileAndPlay };
+enum class MenuAction { None, Play, Refresh, PlayerChanged, RetryArt, ClearArtwork, ArtCleared, ArtClearFailed };
 enum class ShelfKind { All, Recent, Most, Never, Genre, Custom };
 enum class TextPurpose { Shelf, RenameShelf, Player, Backup };
 enum class Page {
@@ -79,8 +78,7 @@ public:
     void Draw(UiRenderer& renderer, float now);
     void Notify(const std::string& text);
     void StartIntro(float now = 0) { motion_.intro = now; }
-    bool StartLaunch(float now, MenuAction action = MenuAction::Play);
-    bool CompileShadersOnce() const { return launching_ && compile_shaders_once_; }
+    bool StartLaunch(float now);
     void CancelLaunch();
     bool LaunchReady() const { return launching_ && now_ - motion_.launch >= .46f; }
     bool Launching() const { return launching_; }
@@ -139,12 +137,7 @@ public:
 
 private:
     friend class MenuPainter;
-#ifndef MARIACHII_PUBLIC_BUILD
-    static constexpr int kOfflineRow = 7;
-    static constexpr int kCompileRow = 7;
-#else
     static constexpr int kOfflineRow = 6;
-#endif
     static constexpr int kClearArtRow = kOfflineRow + int(MariachiiConfig::OfflineModeAllowed());
     void RefreshTitles();
     void Filter(const std::string& keep = {});
@@ -250,7 +243,6 @@ private:
     std::tm local_{};
     float next_clock_ = 0;
     bool idle_ = false, launching_ = false, fixed_time_ = false;
-    bool compile_shaders_once_ = false;
     size_t art_index_ = 0, diary_page_ = 0;
     std::array<int, 4> diary_entries_{};
     float slide_at_ = 0;

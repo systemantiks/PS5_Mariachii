@@ -3,7 +3,6 @@
 
 #include "ui/ui_renderer.h"
 #include "ui/menu.h"
-#include "shader/launch_shader_prep.h"
 #include "ui/creator.h"
 #include "ui/tests/home_preview.h"
 #include "ui/tests/menu_surface.h"
@@ -250,8 +249,9 @@ void TestConfiguration() {
                 "each avatar collection has a complete sheet of square portraits");
         png_image_free(&sheet);
     }
-    write(path, "music_track=missing.ogg\nsound_volume=110\nanimations=0\n");
+    write(path, "music_track=missing.ogg\nprepare_launch_shaders=1\nshader_disk_cache=0\nsound_volume=110\nanimations=0\n");
     Require(cfg.Load(path.c_str()) && cfg.music_track == 0 && cfg.sound_volume == 100, "safe audio settings");
+    Require(!cfg.shader_disk_cache, "ignore the legacy scan option and read the disk cache setting");
     cfg.music_track = 2;
     cfg.sound_volume = 35;
     cfg.buttons.Assign(6, 3);
@@ -268,16 +268,14 @@ void TestConfiguration() {
     cfg.interface_language = InterfaceIndex("fr");
     cfg.anisotropy_mode = 2;
     cfg.dark = true;
-#ifndef MARIACHII_PUBLIC_BUILD
-    Require(!cfg.prepare_launch_shaders, "existing preferences keep launch compilation off");
-    cfg.prepare_launch_shaders = true;
-#endif
     Require(cfg.Save(path.c_str()), "save");
     FILE* saved = std::fopen(path.c_str(), "rb");
     Require(saved != nullptr, "read back preferences");
     char line[256]{};
-    while (std::fgets(line, sizeof(line), saved))
+    while (std::fgets(line, sizeof(line), saved)) {
         Require(std::strncmp(line, "animations=", 11) != 0, "retire the old motion switch");
+        Require(!std::string_view(line).starts_with("prepare_launch_shaders="), "drop the retired launch scan preference");
+    }
     std::fclose(saved);
     MariachiiConfig restored;
     Require(restored.Load(path.c_str()) && restored.avatar == 17 &&
@@ -286,14 +284,8 @@ void TestConfiguration() {
                 !restored.music && !restored.sounds && restored.dark && !restored.vsync_locked_60 &&
                 restored.music_track == 2 && restored.sound_volume == 35 &&
                 !restored.download_artwork && restored.interface_language == InterfaceIndex("fr") && restored.CatalogLanguage() == 3 &&
-                restored.anisotropy_mode == 2,
+                restored.anisotropy_mode == 2 && !restored.shader_disk_cache,
             "restore");
-#ifndef MARIACHII_PUBLIC_BUILD
-    Require(restored.prepare_launch_shaders, "remember launch compilation");
-    write(path, "prepare_launch_shaders=1broken\n");
-    Require(restored.Load(path.c_str()) && !restored.prepare_launch_shaders, "reject invalid launch setting");
-    cfg.prepare_launch_shaders = false;
-#endif
     for (uint32_t id = 0; id < kAvatarCount; ++id) {
         cfg.avatar = id;
         Require(cfg.Save(path.c_str()) && restored.Load(path.c_str()) && restored.avatar == id,

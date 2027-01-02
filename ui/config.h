@@ -95,9 +95,6 @@ struct MariachiiConfig {
     uint32_t tex_cache_mib = 2750;     // 2500 (Base PS5), 2750 (PS5 Pro), 3000 (High)
     uint32_t anisotropy_mode = 0;      // 0=Auto, 1=4x, 2=8x, 3=16x
     bool shader_disk_cache = true;
-#ifndef MARIACHII_PUBLIC_BUILD
-    bool prepare_launch_shaders = false;
-#endif
 
     // Memory & System
     uint32_t guest_mem_mode = 0;       // 0=9809 MiB (NX2 Default), 1=Auto Fit, 2=8192 MiB (Base PS5)

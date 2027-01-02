@@ -268,9 +268,9 @@ public:
                  const Switch2SpirvOutput& out, uint32_t fmask);
 
     bool LookupGfxPair(const SpirvKey128& key, const ShaderEnvContext* env_ctx,
-                       Switch2GraphicsSpirvPair* out, bool* first_use = nullptr);
-    bool StoreGfxPair(const SpirvKey128& key, const std::vector<CachedEnvProbe>& probes,
-                      const Switch2GraphicsSpirvPair& pair, bool prepared = false);
+                       Switch2GraphicsSpirvPair* out);
+    void StoreGfxPair(const SpirvKey128& key, const std::vector<CachedEnvProbe>& probes,
+                      const Switch2GraphicsSpirvPair& pair);
 
     bool LookupMeshBundle(const SpirvKey128& key, const ShaderEnvContext* env_ctx,
                           Switch2MeshSpirvBundle* out);

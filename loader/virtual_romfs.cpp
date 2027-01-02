@@ -23,23 +23,6 @@
 
 namespace mariachii::loader {
 
-#ifndef MARIACHII_PUBLIC_BUILD
-std::string_view VirtualRomFs::SeekableFile(size_t index, uint64_t& offset, uint64_t& size) const {
-    if (index >= spans_.size()) return {};
-    const auto& s = spans_[index];
-    offset = kFilePartitionOfs + s.romfs_offset;
-    size = s.size;
-    if (nup_ && s.nup_file_idx < nup_->Files().size()) {
-        const auto& f = nup_->Files()[s.nup_file_idx];
-        if (f.codec == NupArchive::kCodecZstd) return {};
-        return nup_->FileName(f);
-    }
-    if (s.host_path_idx >= host_paths_.size()) return {};
-    std::string_view path = host_paths_[s.host_path_idx];
-    return path.substr(path.rfind('/') + 1);
-}
-#endif
-
 namespace {
 
 constexpr uint32_t kRomFsEmpty = 0xFFFFFFFFu;

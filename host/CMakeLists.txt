@@ -120,7 +120,6 @@ add_library(mariachii_host_core STATIC
     "${MARIACHII_ROOT}/shader/spirv_builder.cpp"
     "${MARIACHII_ROOT}/shader/nx2_sass_compiler.cpp"
     "${MARIACHII_ROOT}/shader/spirv_cache.cpp"
-    "${MARIACHII_ROOT}/shader/launch_shader_prep.cpp"
     "${MARIACHII_ROOT}/shader/compiler_registry.cpp"
     "${MARIACHII_ROOT}/shader/heap_access.cpp"
     ${MARIACHII_NATIVE_SOURCES}
@@ -878,10 +877,6 @@ add_executable(mariachii-shader-sign-mod shader_sign_mod_test.cpp)
 target_include_directories(mariachii-shader-sign-mod PRIVATE "${MARIACHII_ROOT}")
 target_link_libraries(mariachii-shader-sign-mod PRIVATE mariachii_host_core)
 add_test(NAME mariachii_shader_sign_mod_test COMMAND mariachii-shader-sign-mod)
-add_executable(mariachii-launch-shaders launch_shaders_test.cpp)
-target_compile_options(mariachii-launch-shaders PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(mariachii-launch-shaders PRIVATE mariachii_host_core SPIRV-Tools)
-add_test(NAME mariachii_launch_shaders COMMAND mariachii-launch-shaders)
 add_executable(mariachii-maxwell-switch-i2f maxwell_switch_i2f_test.cpp)
 target_include_directories(mariachii-maxwell-switch-i2f PRIVATE "${MARIACHII_ROOT}")
 target_compile_options(mariachii-maxwell-switch-i2f PRIVATE -O2 -Wall -Wextra -Werror)

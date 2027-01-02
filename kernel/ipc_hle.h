@@ -224,9 +224,6 @@ public:
     bool StepPending() const { return steps_left_.load(std::memory_order_acquire) != 0; }
     void PollPausedExit();
     ui::sol::Input ReadMenuController(ui::sol::Menu& menu, uint64_t now);
-#ifndef MARIACHII_PUBLIC_BUILD
-    bool PollLaunchButton(bool& armed, uint32_t mask);
-#endif
     bool MenuMotion(ui::sol::Menu& menu, bool test);
     void RequestLauncher();
     void SetUiRuntimeConfig(const ui::PadMap& buttons, uint32_t deadzone_pct, uint32_t overlay_hotkey,

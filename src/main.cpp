@@ -861,9 +861,6 @@ int main() {
         if (soft_restart) {
             soft_restart_active = true;
             soft_restart_sel = sel;
-#ifndef MARIACHII_PUBLIC_BUILD
-            soft_restart_sel.compile_shaders_once = false;
-#endif
             force_menu = false;
             continue;
         }

@@ -907,9 +907,6 @@ void MenuPainter::SettingsPanel() {
                 words.time_hint,
                 c.offline ? words.privacy : words.events_hint,
                 c.offline ? words.privacy : words.download_hint,
-#ifndef MARIACHII_PUBLIC_BUILD
-                "Every normal launch. To retest cached shaders, open a game’s Details.",
-#endif
 #if defined(MARIACHII_TESTER_BUILD) && !defined(MARIACHII_PUBLIC_BUILD)
                 words.clear_details
 #else
@@ -993,9 +990,6 @@ void MenuPainter::SettingsPanel() {
         row(3, words.clock, Clock, "", c.clock24);
         row(4, words.download_events, Star, "", c.download_events && !c.offline);
         row(5, words.download, Sparkle, "", c.download_artwork && !c.offline);
-#ifndef MARIACHII_PUBLIC_BUILD
-        row(6, "Debug · Prepare shaders on launch", Sparkle, "", c.prepare_launch_shaders);
-#endif
         if (MariachiiConfig::OfflineModeAllowed()) row(Menu::kOfflineRow, words.offline, Muted, "", c.offline);
         row(Menu::kClearArtRow, words.clear_art, Grid);
         Scroller(x + w - 24, y + 123, visible * 79 - 11, first, visible, m.RowCount());

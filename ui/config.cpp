@@ -45,9 +45,6 @@ bool MariachiiConfig::Load(const char* path) {
     game_language = 0;
     overlay_theme = OverlayTheme::Jardin;
     overlay_size_pct = kMinOverlaySize;
-#ifndef MARIACHII_PUBLIC_BUILD
-    prepare_launch_shaders = false;
-#endif
     collections.clear();
     artwork.clear();
     last_played.clear();
@@ -91,10 +88,6 @@ bool MariachiiConfig::Load(const char* path) {
             anisotropy_mode = std::min(ParseU32(v, 0), 3u);
         } else if (k == "shader_disk_cache") {
             shader_disk_cache = (ParseU32(v, 1) != 0);
-#ifndef MARIACHII_PUBLIC_BUILD
-        } else if (k == "prepare_launch_shaders") {
-            prepare_launch_shaders = v == "1";
-#endif
         } else if (k == "guest_mem_mode") {
             guest_mem_mode = std::min(ParseU32(v, 0), 2u);
         } else if (k == "packer_mode") {
@@ -221,9 +214,6 @@ bool MariachiiConfig::Save(const char* path) const {
     std::fprintf(fp, "tex_cache_mib=%u\n", tex_cache_mib);
     std::fprintf(fp, "anisotropy_mode=%u\n", anisotropy_mode);
     std::fprintf(fp, "shader_disk_cache=%u\n", shader_disk_cache ? 1u : 0u);
-#ifndef MARIACHII_PUBLIC_BUILD
-    std::fprintf(fp, "prepare_launch_shaders=%u\n", prepare_launch_shaders ? 1u : 0u);
-#endif
     std::fprintf(fp, "\n[System]\n");
     std::fprintf(fp, "guest_mem_mode=%u\n", guest_mem_mode);
     std::fprintf(fp, "packer_mode=%u\n", packer_mode);

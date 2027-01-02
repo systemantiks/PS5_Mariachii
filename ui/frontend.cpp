@@ -793,10 +793,10 @@ LaunchSelection MariachiiFrontend::Run(gpu::VkContext* vk, UiRenderer* ren, Mari
             if (action == MenuAction::ArtCleared) menu.Notify(Words(cfg.interface_language).art_cleared);
             if (action == MenuAction::ArtClearFailed) menu.Notify(Words(cfg.interface_language).art_clear_failed);
             menu.LoadImages(*ren);
-        } else if ((action == MenuAction::Play || action == MenuAction::CompileAndPlay) && menu.Selected()) {
+        } else if (action == MenuAction::Play && menu.Selected()) {
             struct stat st{};
             if (::stat(menu.Selected()->exefs_dir.c_str(), &st)) menu.MarkMissing();
-            else menu.StartLaunch(seconds, action);
+            else menu.StartLaunch(seconds);
         }
         // Keep the selection stable until the transition completes or Circle cancels it.
         menu.UpdateDownloads(*ren, artwork);
@@ -824,9 +824,6 @@ LaunchSelection MariachiiFrontend::Run(gpu::VkContext* vk, UiRenderer* ren, Mari
         if (once && frame == 1 && ReadMode() == FrontendMode::HomeOnce) std::remove(kModeFile);
         if (menu.LaunchReady() && menu.Selected()) {
             result = Choose(*menu.Selected(), cfg);
-#ifndef MARIACHII_PUBLIC_BUILD
-            result.compile_shaders_once = menu.CompileShadersOnce();
-#endif
             const auto pair = menu.LaunchImages();
             result.fanart = pair.background;
             result.wheel = pair.logo;
@@ -1032,32 +1029,9 @@ bool MariachiiFrontend::BackUpAfterPlay(UiRenderer* renderer, const MariachiiCon
     return success(reply.result);
 }
 
-static void DrawLoadingFooter(UiRenderer* r, bool dark, Color ink, Color muted) {
-    r->DrawText(960, 952, MARIACHII_DISPLAY_VERSION, 18, dark ? Color::Hex(0xffca41) : muted, true,
-                TextAlign::Center, 520);
-    const float split = 960 + (r->MeasureText(kGitHubProfile, 21, true) - XCreditWidth(*r, 21)) * .5f;
-    r->DrawText(split - 22, 995, kGitHubProfile, 21, ink, true, TextAlign::Right);
-    r->DrawRect(split, 994, 1.5f, 32, 0, ink.WithAlpha(.25f));
-    DrawXCredit(*r, split + 22, 1010, 21, ink);
-}
-
-#ifndef MARIACHII_PUBLIC_BUILD
-bool MariachiiFrontend::PresentShaderReport(UiRenderer* r, const LaunchSelection& sel,
-                                           const ShaderLaunchReport& report, unsigned seconds_left) {
-    if (!r || !r->IsReady()) return false;
-    r->BeginBuild(IsRtl(sel.interface_language));
-    DrawLaunchPlate(*r, sel.dark, sel.cover_tex_id, sel.fanart, sel.wheel, sel.title.c_str(),
-                    sel.monogram, sel.accent_a, sel.accent_b);
-    DrawShaderReport(*r, sel.dark, report, seconds_left);
-    DrawLoadingFooter(r, sel.dark, Color::Hex(sel.dark ? 0xf4f8ff : 0x132842),
-                      Color::Hex(sel.dark ? 0xc1d1e9 : 0x4b617f));
-    return r->PresentStandaloneFrame();
-}
-#endif
-
 void MariachiiFrontend::PresentLoadingFrame(UiRenderer* r, const LaunchSelection& sel, const char* stage,
                                             float progress, float elapsed, const char* capture_path,
-                                            const char* detail, bool can_cancel) {
+                                            const char* detail) {
     if (!r || !r->IsReady()) return;
     const bool dark = sel.dark;
     const auto ink = Color::Hex(dark ? 0xf4f8ff : 0x132842);
@@ -1078,20 +1052,18 @@ void MariachiiFrontend::PresentLoadingFrame(UiRenderer* r, const LaunchSelection
     if (detail && detail[0]) {
         r->DrawText(960, 790, detail, 20, muted, false, TextAlign::Center, 752);
     }
-    if (can_cancel) {
-        const char* text = Words(sel.interface_language).cancel;
-        const float width = std::clamp(r->MeasureText(text, 23, true) + 104.f, 184.f, 640.f);
-        const float left = 960.f - width * .5f;
-        r->DrawRect(left, 865, width, 60, 30, ink.WithAlpha(.10f));
-        r->DrawIcon(UiIcon::Circle, left + 40, 895, 30, Color::Hex(0xf04662));
-        r->DrawText(left + 68, 879, text, 23, ink, true, TextAlign::Left, width - 88);
-    } else if (sel.quit_hotkey < 5) {
+    if (sel.quit_hotkey < 5) {
         const auto hint =
             std::string(Words(sel.interface_language).quick_hint) + " " +
             MariachiiConfig::QuitShortcut(sel.quit_hotkey, sel.interface_language);
         r->DrawText(960, 885, hint.c_str(), 22, muted, false, TextAlign::Center);
     }
-    DrawLoadingFooter(r, dark, ink, muted);
+    r->DrawText(960, 952, MARIACHII_DISPLAY_VERSION, 18, dark ? Color::Hex(0xffca41) : muted, true,
+                TextAlign::Center, 520);
+    const float split = 960 + (r->MeasureText(kGitHubProfile, 21, true) - XCreditWidth(*r, 21)) * .5f;
+    r->DrawText(split - 22, 995, kGitHubProfile, 21, ink, true, TextAlign::Right);
+    r->DrawRect(split, 994, 1.5f, 32, 0, ink.WithAlpha(.25f));
+    DrawXCredit(*r, split + 22, 1010, 21, ink);
     r->PresentStandaloneFrame(capture_path);
 }
 } // namespace mariachii::ui

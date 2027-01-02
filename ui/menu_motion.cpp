@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ui/menu_motion.h"
-#include "shader/launch_shader_prep.h"
 
 #include <cmath>
-#include <cstdio>
 
 namespace mariachii::ui {
 TileRect Glide::At(float now, bool spring) const {
@@ -120,72 +118,6 @@ void DrawLaunchPlate(UiRenderer& r, bool dark, int cover, int background, int wh
                    bg > 0 ? 875 : 1510);
     }
 }
-
-#ifndef MARIACHII_PUBLIC_BUILD
-namespace {
-// Both the loader and the library run on the frontend thread. Keep these
-// measurements in memory so reporting adds no file writes to launch.
-struct RecentLaunch {
-    std::string game;
-    ShaderLaunchReport report;
-};
-std::array<RecentLaunch, 8> recent_launches;
-}
-
-const ShaderLaunchReport* LastShaderLaunch(const std::string& game) {
-    if (game.empty()) return nullptr;
-    for (const auto& item : recent_launches)
-        if (item.game == game) return &item.report;
-    return nullptr;
-}
-
-const ShaderLaunchReport& RecordShaderLaunch(const std::string& game, const shader::LaunchShaderProgress& p,
-                                            uint64_t elapsed_ns, bool manual) {
-    auto last = std::find_if(recent_launches.begin(), recent_launches.end(),
-                             [&](const auto& item) { return item.game == game; });
-    if (last == recent_launches.end()) --last;
-    std::rotate(recent_launches.begin(), last, last + 1);
-    auto& entry = recent_launches.front();
-    entry.game = game;
-    auto& r = entry.report;
-    r.heading = p.cancelled ? "Shader preparation cancelled" :
-                p.limited ? "Shader scan limit reached" :
-                p.read_errors ? "Shader scan incomplete" :
-                p.compiled ? (manual ? "Shader test complete" : "Shaders prepared") :
-                p.cached ? "All eligible pairs cached" :
-                p.skipped ? "No compatible shader pairs" : "No shader pairs found";
-    char text[160];
-    std::snprintf(text, sizeof(text), "Shader prep %.1f ms  ·  Compiler %.1f ms",
-                  elapsed_ns / 1e6, p.compile_ns / 1e6);
-    r.timing = text;
-    if (manual)
-        std::snprintf(text, sizeof(text), "%zu new  ·  %zu recompiled  ·  %zu skipped",
-                      p.compiled - p.recompiled, p.recompiled, p.skipped);
-    else
-        std::snprintf(text, sizeof(text), "%zu compiled  ·  %zu cache hits  ·  %zu skipped",
-                      p.compiled, p.cached, p.skipped);
-    r.counts = text;
-    std::snprintf(text, sizeof(text), "%.1f MiB scanned", (p.bytes - p.unread_bytes) / 1048576.);
-    r.detail = text;
-    if (p.read_errors) r.detail += "  ·  Read errors " + std::to_string(p.read_errors);
-    else if (!p.compiled && !p.cached) r.detail += "  ·  Shaders will load during play";
-    else r.detail += "  ·  Other shaders load during play";
-    return r;
-}
-
-void DrawShaderReport(UiRenderer& r, bool dark, const ShaderLaunchReport& report, unsigned seconds_left) {
-    const auto ink = Color::Hex(dark ? 0xf4f8ff : 0x132842);
-    const auto muted = Color::Hex(dark ? 0xc1d1e9 : 0x4b617f);
-    r.DrawText(960, 661, report.heading.c_str(), 31, ink, true, TextAlign::Center, 940);
-    r.DrawText(960, 715, report.timing.c_str(), 26, ink, true, TextAlign::Center, 940);
-    r.DrawText(960, 766, report.counts.c_str(), 23, ink, false, TextAlign::Center, 940);
-    r.DrawText(960, 805, report.detail.c_str(), 21, muted, false, TextAlign::Center, 940);
-    const auto prompt = "Play now  ·  " + std::to_string(seconds_left) + " s";
-    r.DrawRect(823, 865, 274, 60, 30, ink.WithAlpha(.10f));
-    r.DrawIcon(UiIcon::Cross, 862, 895, 30, Color::Hex(0x4286ee));
-    r.DrawText(894, 879, prompt.c_str(), 23, ink, true, TextAlign::Left, 188);
-}
-#endif
 
 Atmosphere Atmosphere::For(unsigned month, float hour, Color art, bool dark) {
     constexpr Color night = Color::Hex(0x8596e6), dawn = Color::Hex(0xffb56e);
